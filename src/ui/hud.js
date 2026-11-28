@@ -112,6 +112,67 @@ export class HUD {
     }
   }
 
+  /** Painel de munição: carregador, reserva e estado de recarga. */
+  setAmmo(state) {
+    if (!this.ammoEl) {
+      this.ammoEl = document.getElementById('ammo');
+      this.ammoMag = document.getElementById('ammomag');
+      this.ammoRes = document.getElementById('ammores');
+      this.ammoPips = document.getElementById('ammopips');
+    }
+    if (!this.ammoEl) return;
+    if (!state || !state.equipped) {
+      this.ammoEl.classList.add('hidden');
+      return;
+    }
+    this.ammoEl.classList.remove('hidden');
+    if (this.ammoMag) this.ammoMag.textContent = state.reloading ? '···' : String(state.ammo);
+    if (this.ammoRes) this.ammoRes.textContent = `/ ${state.reserve}`;
+    this.ammoEl.classList.toggle('empty', state.ammo === 0 && !state.reloading);
+    this.ammoEl.classList.toggle('reloading', !!state.reloading);
+    if (this.ammoPips) {
+      const mag = state.magSize || 12;
+      if (this._pips !== mag) {
+        this._pips = mag;
+        this.ammoPips.innerHTML = Array.from({ length: mag }, () => '<i></i>').join('');
+        this._pipEls = [...this.ammoPips.children];
+      }
+      this._pipEls?.forEach((el, i) => el.classList.toggle('on', i < state.ammo));
+    }
+  }
+
+  /** Retículo: ponto solto ou quatro traços quando está mirando. */
+  setCrosshair(aiming, equipped) {
+    if (!this.crosshair) return;
+    this.crosshair.classList.toggle('aiming', !!aiming);
+    this.crosshair.classList.toggle('armed', !!equipped);
+  }
+
+  /** Marca rápida no centro quando a bala acerta algo. */
+  hitMarker(strong = false) {
+    if (!this.hitEl) this.hitEl = document.getElementById('hitmarker');
+    if (!this.hitEl) return;
+    this.hitEl.classList.remove('show', 'strong');
+    void this.hitEl.offsetWidth;
+    this.hitEl.classList.add('show');
+    if (strong) this.hitEl.classList.add('strong');
+  }
+
+  /** Aviso de coleta (tecla F). */
+  setPickupPrompt(text) {
+    if (!this.pickupEl) {
+      this.pickupEl = document.getElementById('pickupprompt');
+      this.pickupTextEl = document.getElementById('pickupprompttext');
+    }
+    if (!this.pickupEl) return;
+    if (!text) {
+      this.pickupEl.classList.add('hidden');
+      return;
+    }
+    if (this.pickupTextEl) this.pickupTextEl.textContent = text;
+    this.pickupEl.classList.remove('hidden');
+  }
+
   toggleHelp(force) {
     this.helpVisible = force === undefined ? !this.helpVisible : force;
     this.helpEl?.classList.toggle('hidden', !this.helpVisible);

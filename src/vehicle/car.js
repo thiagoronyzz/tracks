@@ -153,7 +153,7 @@ export class Car {
   /** Posição do assento do motorista em espaço de mundo. */
   seatPosition(out = new THREE.Vector3()) {
     this.group.updateMatrixWorld();
-    return out.set(0.34, 0.62, 0.02).applyMatrix4(this.group.matrixWorld);
+    return out.set(0.34, 0.55, 0.02).applyMatrix4(this.group.matrixWorld);
   }
 
   /** Ponto ao lado da porta do motorista (onde o personagem desce). */
@@ -453,15 +453,14 @@ export class Car {
     for (const w of this.wheels) {
       const vis = w.visual;
       if (!vis) continue;
+      // wheelHardPoint() do Rapier já devolve a conexão em espaço de MUNDO
       const hard = this.vehicle.wheelHardPoint(w.index);
       const susp = this.vehicle.wheelSuspensionLength(w.index) ?? CAR_TUNING.suspension.restLength;
       const steer = this.vehicle.wheelSteering(w.index) || 0;
       const spin = this.vehicle.wheelRotation(w.index) || 0;
-      const lx = hard.x;
-      const ly = hard.y - (susp || 0);
-      const lz = hard.z;
-      this._v1.set(lx, ly, lz).applyMatrix4(this.group.matrixWorld);
-      vis.group.position.copy(this.group.worldToLocal(this._v1.clone()));
+      this._v2.set(0, 1, 0).applyQuaternion(this.group.quaternion); // "para cima" do carro
+      this._v1.set(hard.x, hard.y, hard.z).addScaledVector(this._v2, -(susp || 0));
+      vis.group.position.copy(this.group.worldToLocal(this._v1));
       vis.group.quaternion.setFromAxisAngle(UP, steer);
       const spinQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), spin);
       vis.group.quaternion.multiply(spinQ);

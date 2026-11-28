@@ -2,7 +2,7 @@
 // colisão com o cenário, suavização e FOV dinâmico.
 
 import * as THREE from 'three';
-import { clamp, damp, dampAngle, lerp } from '../core/math.js';
+import { angleDiff, clamp, damp, dampAngle, lerp } from '../core/math.js';
 
 const _target = new THREE.Vector3();
 const _desired = new THREE.Vector3();
@@ -19,6 +19,9 @@ export class ThirdPersonCamera {
     this.playerCollider = playerCollider;
     this.yaw = 0;
     this.pitch = 0.16;
+    // recuo de tiro: mola que empurra a mira para cima e volta sozinha
+    this.recoil = 0;
+    this.recoilVel = 0;
     this.distance = 3.9;
     this.desiredDistance = 3.9;
     this.sensitivity = 0.0022;
@@ -34,6 +37,17 @@ export class ThirdPersonCamera {
     this.initialized = false;
     this.ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 });
     this.bob = 0;
+  }
+
+  /** Empurrão do recuo (radianos). */
+  addRecoil(rad) {
+    this.recoil += rad * 0.55;
+    this.recoilVel += rad * 11;
+  }
+
+  /** Altura de mira efetiva (inclui o recuo atual). */
+  get aimPitch() {
+    return this.pitch + this.recoil;
   }
 
   look(dx, dy) {
@@ -54,9 +68,12 @@ export class ThirdPersonCamera {
     this.timeSinceMouse += dt;
     const { feetPos, yaw, speed, grounded, landingImpact, phase } = state;
 
-    // alinhamento automático atrás do personagem quando ele corre
-    if (this.timeSinceMouse > 1.1 && speed > 0.8) {
-      this.yaw = dampAngle(this.yaw, yaw, 1.8 + speed * 0.25, dt);
+    // alinhamento automático atrás do personagem: assim que ele se move e o
+    // mouse está parado, a câmera acompanha a direção (era 1,1 s e 0,8 m/s)
+    if (this.timeSinceMouse > 0.45 && speed > 0.25) {
+      const err = Math.abs(angleDiff(this.yaw, yaw));
+      const lambda = 2.4 + speed * 0.55 + Math.min(Math.PI, err) * 2.2;
+      this.yaw = dampAngle(this.yaw, yaw, lambda, dt);
     }
     this.distance = damp(this.distance, this.desiredDistance, 7, dt);
 
@@ -78,8 +95,18 @@ export class ThirdPersonCamera {
     _target.y += this.height + this.bob;
     _target.addScaledVector(_right, this.shoulder);
 
-    const cosP = Math.cos(this.pitch);
-    const sinP = Math.sin(this.pitch);
+    // mola do recuo (criticamente amortecida)
+    if (Math.abs(this.recoil) > 1e-4 || Math.abs(this.recoilVel) > 1e-4) {
+      this.recoilVel -= (this.recoil * 120 + this.recoilVel * 17) * dt;
+      this.recoil += this.recoilVel * dt;
+      if (Math.abs(this.recoil) < 1e-4 && Math.abs(this.recoilVel) < 1e-4) {
+        this.recoil = 0;
+        this.recoilVel = 0;
+      }
+    }
+    const pitchTotal = clamp(this.pitch + this.recoil, -0.7, 1.1);
+    const cosP = Math.cos(pitchTotal);
+    const sinP = Math.sin(pitchTotal);
     _desired.copy(_target)
       .addScaledVector(_fwd, -this.distance * cosP)
       .addScaledVector(THREE.Object3D.DEFAULT_UP, this.distance * sinP);

@@ -3,7 +3,7 @@
 // em qualquer framerate.
 
 import * as THREE from 'three';
-import { clamp, damp, dampAngle, smoothstep } from '../core/math.js';
+import { angleDiff, clamp, damp, dampAngle, smoothstep } from '../core/math.js';
 
 export const PHYS_DT = 1 / 120;
 
@@ -22,7 +22,7 @@ export const TUNING = {
   jumpCutFactor: 0.55,
   coyoteTime: 0.12,
   jumpBuffer: 0.14,
-  turnRate: 11,
+  turnRate: 14,
   turnRateAir: 4.5,
   staminaDrain: 0.135,
   staminaRegen: 0.22,
@@ -177,8 +177,16 @@ export class PlayerController {
     // --- rotação do personagem ---------------------------------------------
     if (wishLen > 0.08) {
       const desiredYaw = Math.atan2(wx, wz);
-      const rate = this.grounded ? T.turnRate : T.turnRateAir;
+      // quanto maior o erro, mais rápido gira: nunca "anda de lado/para trás"
+      const err = Math.abs(angleDiff(this.yaw, desiredYaw));
+      const base = this.grounded ? T.turnRate : T.turnRateAir;
+      const rate = base * (1 + Math.min(1.6, err * 1.5));
       this.yaw = dampAngle(this.yaw, desiredYaw, rate, dt);
+      // com erro grande, encara logo a direção (sem deslizar de costas)
+      if (this.grounded && err > 1.9) {
+        const remain = Math.abs(angleDiff(this.yaw, desiredYaw));
+        if (remain > 1.2) this.yaw = desiredYaw - angleDiff(desiredYaw, this.yaw) * 0.35;
+      }
     }
 
     // --- pulo ---------------------------------------------------------------

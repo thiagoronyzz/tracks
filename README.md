@@ -25,13 +25,17 @@ npm run build
 | Som | `M` |
 | Ajuda | `H` |
 | Entrar / sair do carro | `E` |
+| Pegar pistola do chão | `F` (de perto) |
+| Atirar | clique esquerdo |
+| Mirar | botão direito (segurar) |
+| Recarregar | `G` (recarrega sozinho se acabar) |
 | Voltar ao centro | `R` (com o carro: volta o carro ao lugar) |
 
 Dirigindo: `W`/`S` aceleram e freiam/ré, `A`/`D` dirigem, `Espaço` é o freio de
 mão (derrapa), `E` desce do carro (abaixo de ~20 km/h).
 
 No celular: metade esquerda da tela = analógico, metade direita = olhar,
-botões de pular / correr / agachar.
+botões de pular / correr / agachar e atirar / mirar / pegar.
 
 ## Como está organizado
 
@@ -67,6 +71,28 @@ src/audio/audio.js          vento, passos, pulo e impacto (WebAudio procedural)
   impacto), o motor perde potência, começam a sair fumaça e, quando funde, fogo
   com luz pulsante e o carro para.
 
+## Pistola
+
+- **48 pistolas** espalhadas pelo chão num raio de ~95 m (fora das casas e das
+  encostas íngremes), deitadas de lado, com reflexo metálico ocasional. `F`
+  recolhe a que estiver ao alcance (aparece o aviso) e dá 12 + 24 munições.
+- Modelo construído peça por peça: ferrolho com serrilhas, janela de ejeção,
+  miras, armação, guarda-mato, gatilho, punho inclinado 19°, painéis de
+  aderência e cano polido com a boca aberta.
+- **Empunhadura real**: o personagem faz uma busca numérica na carga para
+  descobrir os ângulos de ombro/cotovelo que levam as duas mãos até a
+  empunhadura (erro ~2 cm); os braços se levantam conforme a mira sobe/desce.
+- Tiro por **raycast físico** (Rapier) a partir da boca do cano, com dispersão
+  (0,5° mirando / 3,2° no quadril), recuo na câmera, ferrolho voltando e
+  cápsula de latão ejetada que cai e quica no chão.
+- No impacto: **furo de bala** (decálque instanciado alinhado à normal, com
+  buraco, borda rasgada e fuligem), poeira, estilhaços com gravidade e quique,
+  faíscas no metal, som por material (terra, madeira, pedra, telha, metal) e
+  marcador no centro da tela. Até 220 furos ficam no mundo (reuso circular).
+- **Clarão do disparo**: sprite aditivo com 9 raios, cone de gás incandescente,
+  luz pontual de 26 cd que apaga em ~55 ms, fumaça subindo do cano, traçante e
+  som procedural (estalo + corpo + eco duplo no vale).
+
 ## Notas técnicas
 
 - Física em passo fixo de 1/120 s com acumulador e interpolação de render.
@@ -88,4 +114,11 @@ node tests/car-sim.mjs           # carro: assentar, acelerar, curvar, frear, bat
 node tests/car-crash.mjs         # curva de dano por velocidade de impacto
 node tests/car-game-sim.mjs      # entrar no carro, dirigir, bater, sair e andar
 node tests/car-view.mjs          # render de software do carro
+node tests/enter-anim.mjs        # animação de entrar no carro (trajetória + quadros)
+node tests/aim-pose.mjs          # calibração das mãos na empunhadura da pistola
+node tests/gun-in-hand.mjs       # render do personagem segurando a pistola
+node tests/pistol-sim.mjs        # coleta, tiros, furos, partículas, recarga
+node tests/pistol-view.mjs       # render de software da pistola
+node tests/fx-textures.mjs       # texturas do clarão, furo, fumaça e faísca
+node tests/turn-test.mjs         # virada para qualquer direção sem andar de costas
 ```

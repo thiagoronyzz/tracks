@@ -6,7 +6,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { HUD } from './ui/hud.js';
 import { Input } from './core/input.js';
 import { AudioEngine } from './audio/audio.js';
-import { clamp, dampAngle, lerp } from './core/math.js';
+import { angleDiff, clamp, dampAngle, lerp, smoothstep } from './core/math.js';
 import {
   makeGrassTextures,
   makeRoofTexture,
@@ -20,10 +20,13 @@ import { Sky } from './world/sky.js';
 import { Village } from './world/houses.js';
 import { Scenery } from './world/props.js';
 import { GrassField } from './world/grass.js';
-import { Character } from './character/character.js';
+import { Character, SEAT } from './character/character.js';
 import { PlayerController, PHYS_DT, TUNING } from './character/controller.js';
 import { ThirdPersonCamera } from './camera/thirdPerson.js';
 import { Car, CAR_TUNING } from './vehicle/car.js';
+import { ENTER_TIME, EXIT_TIME, maneuverCamera, maneuverPose } from './vehicle/maneuver.js';
+import { Weapon, WEAPON } from './weapon/weapon.js';
+import { PistolPickups } from './weapon/pickups.js';
 
 const hud = new HUD();
 const audio = new AudioEngine();
@@ -78,7 +81,7 @@ async function boot() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.08, 6000);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.3, 3000);
   camera.position.set(0, 3.2, -6);
 
   hud.setProgress(0.04, 'iniciando a física…');
@@ -191,6 +194,24 @@ async function boot() {
     audio.footstep(info);
   };
 
+  // ---- pistolas espalhadas pelo vale e sistema de tiro ---------------------
+  hud.setProgress(0.95, 'espalhando as pistolas pelo campo…');
+  await nextFrame();
+  const pickups = new PistolPickups({
+    scene,
+    terrain,
+    count: 48,
+    radius: 96,
+    center: { x: 0, z: 0 },
+    houses: village.houses,
+  });
+  const weapon = new Weapon({
+    scene, camera, RAPIER, world, terrain, audio, cars,
+    houses: village.houses,
+    playerCollider: controller.collider,
+  });
+  const weaponState = { aiming: false, nearPickup: null, shots: 0 };
+
   // ---- entrada ------------------------------------------------------------
   const input = new Input({
     domElement: canvas,
@@ -204,6 +225,26 @@ async function boot() {
       if (code === 'KeyM') {
         audio.setEnabled(!audio.enabled);
         hud.toast(audio.enabled ? 'som ligado' : 'som desligado', 1400);
+      }
+      if (code === 'KeyF') {
+        const near = pickups.nearest(controller.position, 2.6);
+        if (near && vehicle.mode === 'foot') {
+          pickups.take(near.item);
+          if (weapon.equipped) weapon.addAmmo(WEAPON.magSize, WEAPON.reserveStart);
+          else weapon.equip(true);
+          audio.pickup();
+          hud.toast(`pistola 9 mm — ${weapon.ammo} + ${weapon.reserve} munições`, 2200);
+          hud.setPickupPrompt(null);
+        } else if (vehicle.mode === 'foot') {
+          hud.toast('nenhuma pistola por perto', 1200);
+        }
+      }
+      if (code === 'KeyG') {
+        if (weapon.equipped) {
+          if (weapon.startReload()) hud.toast('recarregando…', 900);
+          else if (weapon.reserve <= 0) hud.toast('sem munição reserva', 1200);
+          else hud.toast('carregador cheio', 1000);
+        }
       }
       if (code === 'KeyE') {
         if (vehicle.mode === 'foot' && vehicle.near) enterVehicle(vehicle.near);
@@ -240,34 +281,146 @@ async function boot() {
     return carEuler.setFromQuaternion(carQuat, 'YXZ').y;
   }
 
+  // ---------- entrar / sair do carro (animação de verdade) -------------------
+  const _vDoor = new THREE.Vector3();
+  const _vSeat = new THREE.Vector3();
+  const _vRoot = new THREE.Vector3();
+  const _vUpCar = new THREE.Vector3();
+  const FOOT_CAM = { height: 1.42, shoulder: 0.42, distance: 4.0, fov: 62 };
+  const CAR_CAM = { height: 1.12, shoulder: 0, distance: 7.4, fov: 66 };
+
+  function carUp(c, out) {
+    const r = c.body.rotation();
+    carQuat.set(r.x, r.y, r.z, r.w);
+    return out.set(0, 1, 0).applyQuaternion(carQuat);
+  }
+
+  /** Posição do root do personagem sentado: o quadril fica sobre o assento. */
+  function seatRootOf(c, out = _vSeat) {
+    c.seatPosition(out);
+    carUp(c, _vUpCar);
+    out.addScaledVector(_vUpCar, -(character.measure.hipY - SEAT.hipDrop) - 0.02);
+    return out;
+  }
+
+  function beginManeuver(kind, c) {
+    vehicle.mode = kind === 'enter' ? 'entering' : 'exiting';
+    vehicle.active = c;
+    vehicle.closedDoor = false;
+    vehicle.maneuver = {
+      kind,
+      t: 0,
+      dur: kind === 'enter' ? ENTER_TIME : EXIT_TIME,
+      from: {
+        x: controller.position.x,
+        y: controller.position.y - controller.halfHeight - controller.radius,
+        z: controller.position.z,
+        yaw: controller.yaw,
+      },
+    };
+    c.openDoor('left', true);
+    audio.door?.(true);
+    hud.setCarPrompt(null);
+    if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
+    controller.velocity.set(0, 0, 0);
+  }
+
+  const shortAngle = (a, b, u) => a + angleDiff(a, b) * u;
+
+  /** Avança a animação de entrar/sair: caminhada, arco para dentro, pose sentada. */
+  function updateManeuver(dt) {
+    const m = vehicle.maneuver;
+    const c = vehicle.active;
+    if (!m || !c) { vehicle.maneuver = null; return; }
+    m.t = Math.min(m.dur, m.t + dt);
+    const T = m.t / m.dur;
+    const enter = m.kind === 'enter';
+
+    const seat = seatRootOf(c, _vSeat);
+    const door = c.exitPosition(_vDoor);
+    const pose = maneuverPose(m.kind, T, {
+      from: m.from,
+      door,
+      seat,
+      carYaw: carYawOf(c),
+      heightAt: (x, z) => terrain.heightAt(x, z),
+    });
+    _vRoot.set(pose.x, pose.y, pose.z);
+
+    character.update(dt, {
+      position: _vRoot,
+      yaw: pose.yaw,
+      speed: pose.speed,
+      grounded: true,
+      vy: 0,
+      crouchAmount: pose.crouch,
+      seated: pose.seated,
+      terrain,
+      groundNormal: controller.groundNormal,
+      cameraYaw: cam.yaw,
+      cameraPitch: cam.pitch,
+      turnLean: 0,
+    });
+
+    // câmera acompanha a transição (aproxima/afasta suavemente)
+    const cams = maneuverCamera(m.kind, T, FOOT_CAM, CAR_CAM);
+    cam.height = cams.height;
+    cam.shoulder = cams.shoulder;
+    cam.desiredDistance = cams.distance;
+    cam.baseFov = cams.fov;
+
+    // porta fecha assim que o corpo está dentro (ou abre ao começar a sair)
+    if (enter && T > 0.9 && !vehicle.closedDoor) {
+      vehicle.closedDoor = true;
+      c.openDoor('left', false);
+      audio.door?.(false);
+    }
+    if (enter && T > 0.78 && vehicle.mode === 'entering') {
+      // motorista já no banco: liga o motor antes do fim da animação
+      vehicle.engineStarted = true;
+    }
+    if (enter && vehicle.engineStarted && !vehicle.engineOn) {
+      vehicle.engineOn = true;
+      audio.startEngine();
+      hud.setDriving(true);
+    }
+
+    if (m.t >= m.dur - 1e-4) {
+      if (enter) finishEnter();
+      else finishExit();
+    }
+    return _vRoot;
+  }
+
   function enterVehicle(c) {
     if (!c || vehicle.mode !== 'foot') return;
     const t = c.body.translation();
     if (Math.hypot(t.x - controller.position.x, t.z - controller.position.z) > 4.2) return;
-    vehicle.mode = 'entering';
-    vehicle.active = c;
-    vehicle.timer = 0.58;
     vehicle.near = null;
-    c.openDoor('left', true);
-    hud.setCarPrompt(null);
+    vehicle.engineOn = false;
+    beginManeuver('enter', c);
+    hud.toast('entrando no carro…', 1200);
   }
 
   function finishEnter() {
     const c = vehicle.active;
+    vehicle.maneuver = null;
     if (!c) { vehicle.mode = 'foot'; return; }
     c.openDoor('left', false);
     vehicle.mode = 'driving';
-    character.root.visible = false;
-    if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
     controller.velocity.set(0, 0, 0);
+    if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
     cam.height = 1.12;
     cam.shoulder = 0;
     cam.desiredDistance = 7.4;
     cam.baseFov = 66;
     cam.yaw = carYawOf(c);
-    audio.startEngine();
+    if (!vehicle.engineOn) {
+      vehicle.engineOn = true;
+      audio.startEngine();
+    }
     hud.setDriving(true);
-    hud.toast('W/S acelera e freia · A/D dirige · Espaço freio de mão', 3400);
+    hud.toast('W/S acelera e freia · A/D dirige · Espaço freio de mão', 3200);
   }
 
   function exitVehicle() {
@@ -277,29 +430,32 @@ async function boot() {
       hud.toast('pare o carro para descer', 1500);
       return;
     }
-    vehicle.mode = 'exiting';
-    vehicle.timer = 0.5;
-    c.openDoor('left', true);
     audio.stopEngine();
+    vehicle.engineOn = false;
+    beginManeuver('exit', c);
   }
 
   function finishExit() {
     const c = vehicle.active;
+    vehicle.maneuver = null;
     if (!c) { vehicle.mode = 'foot'; return; }
     const p = c.exitPosition();
-    controller.respawn(p.x, p.z);
+    controller.respawn(p.x + (p.x - c.body.translation().x) * 0.2, p.z + (p.z - c.body.translation().z) * 0.2);
     controller.yaw = carYawOf(c) + Math.PI * 0.5;
     if (controller.collider?.setEnabled) controller.collider.setEnabled(true);
-    character.root.visible = true;
     cam.height = 1.42;
     cam.shoulder = 0.42;
     cam.desiredDistance = 4.0;
     cam.baseFov = 62;
     vehicle.mode = 'foot';
     vehicle.active = null;
-    c.openDoor('left', false);
-    hud.setDriving(false);
+    if (!vehicle.closedDoor) {
+      vehicle.closedDoor = true;
+      c.openDoor('left', false);
+      audio.door?.(false);
+    }
   }
+
 
   function nearestCar() {
     let best = null;
@@ -401,24 +557,22 @@ async function boot() {
 
     const inp = input.poll();
     if (inp.lookDx || inp.lookDy) cam.look(inp.lookDx, inp.lookDy);
+
+    // mira (botão direito) só a pé
+    const canAim = vehicle.mode === 'foot' && weapon.equipped && state.everStarted && !state.paused;
+    weaponState.aiming = canAim && !!inp.aimHeld;
     if (inp.wheel) cam.zoom(inp.wheel);
 
     prevFeet.copy(curFeet);
     prevYaw = controller.yaw;
     const active = state.everStarted && !state.paused;
 
-    const driving = vehicle.mode === 'driving' && vehicle.active;
+    const driving = vehicle.mode === 'driving' && !!vehicle.active;
     const activeCar = vehicle.mode === 'driving' || vehicle.mode === 'entering' || vehicle.mode === 'exiting'
       ? vehicle.active : null;
 
     if (active) {
-      if (vehicle.mode === 'entering' || vehicle.mode === 'exiting') {
-        vehicle.timer -= dt;
-        if (vehicle.timer <= 0) {
-          if (vehicle.mode === 'entering') finishEnter();
-          else finishExit();
-        }
-      }
+      if (vehicle.maneuver) updateManeuver(dt);
 
       accumulator += dt;
       let steps = 0;
@@ -454,6 +608,24 @@ async function boot() {
       if (steps === 6) accumulator = 0;
       for (const c of cars) c.syncVisual();
 
+      // ---- tiro ----
+      if (vehicle.mode === 'foot' && weapon.equipped) {
+        if (inp.firePressed || (inp.fireHeld && weapon.ammo > 0)) {
+          const shot = weapon.fire();
+          if (shot && !shot.empty) {
+            weaponState.shots++;
+            cam.addRecoil(WEAPON.recoilKick);
+            cam.addShake(WEAPON.recoilShake);
+            if (shot.point) hud.hitMarker(shot.surface === 'metal');
+          } else if (shot?.empty && inp.firePressed && !weaponState.emptyNotified) {
+            weaponState.emptyNotified = true;
+            hud.toast(weapon.reserve > 0 ? 'carregador vazio — recarregando' : 'sem munição — ache outra pistola', 1600);
+          }
+        }
+        if (weapon.ammo > 0) weaponState.emptyNotified = false;
+        if (weapon.ammo === 0 && !weapon.reloading && weapon.reserve > 0) weapon.startReload();
+      }
+
       if (controller.justLanded) {
         audio.land(controller.justLanded.impact);
         cam.addShake(controller.justLanded.impact * 0.7);
@@ -480,10 +652,26 @@ async function boot() {
     yawRender = prevYaw + yawDelta * alpha;
     turnLean = lerp(turnLean, clamp(yawDelta / Math.max(dt, 0.001) * 0.22, -1, 1), 1 - Math.exp(-6 * dt));
 
-    if (!driving) {
+    if (driving && activeCar) {
+      // motorista visível no banco, mãos no volante
+      seatRootOf(activeCar, _vRoot);
+      character.update(dt, {
+        position: _vRoot,
+        yaw: carYawOf(activeCar),
+        speed: 0,
+        grounded: true,
+        vy: 0,
+        crouchAmount: 0,
+        seated: 1,
+        cameraYaw: cam.yaw,
+        cameraPitch: cam.pitch,
+      });
+    } else if (!vehicle.maneuver) {
       character.update(dt, {
         position: feetPos,
         yaw: yawRender,
+        aim: weapon.equipped ? (weaponState.aiming ? 1 : 0.45) : 0,
+        aimPitch: cam.aimPitch,
         speed: vehicle.mode === 'foot' ? controller.speed : 0,
         grounded: controller.grounded,
         vy: controller.velocity.y,
@@ -498,8 +686,8 @@ async function boot() {
     }
 
     // alvo da câmera: personagem a pé ou o carro
-    let camFeet = feetPos;
-    let camYawTarget = yawRender;
+    let camFeet = vehicle.maneuver ? _vRoot : feetPos;
+    let camYawTarget = vehicle.maneuver ? character.root.rotation.y : yawRender;
     let camSpeed = controller.speed;
     let camPhase = character.phase ?? 0;
     if (driving) {
@@ -520,6 +708,22 @@ async function boot() {
       landingImpact: 0,
       phase: camPhase,
     });
+
+    // pistola na mão + efeitos
+    weapon.update(dt, {
+      character,
+      aiming: weaponState.aiming,
+      driving: vehicle.mode !== 'foot',
+      camera: cam,
+    });
+    pickups.update(dt, time, controller.position);
+
+    // aviso de coleta
+    const near = vehicle.mode === 'foot' ? pickups.nearest(controller.position, 2.6) : null;
+    if ((near?.item || null) !== (weaponState.nearPickup?.item || null)) {
+      weaponState.nearPickup = near;
+      hud.setPickupPrompt(near ? `pegar pistola (${pickups.remaining} no campo)` : null);
+    }
 
     grass.update(time, camFeet);
     sky.update(dt, camera, camFeet, time);
@@ -542,6 +746,8 @@ async function boot() {
     statusTimer += dt;
     if (statusTimer > 0.25) {
       statusTimer = 0;
+      hud.setAmmo(weapon.equipped && !driving ? weapon.hudState() : null);
+      hud.setCrosshair(weaponState.aiming, weapon.equipped);
       if (driving) {
         hud.setStamina(controller.stamina, false);
         hud.setCarPrompt(null);
@@ -641,6 +847,20 @@ function bindTouchControls(input) {
     input.crouch = !input.crouch;
     btnCrouch.style.background = input.crouch ? 'rgba(200,224,138,0.35)' : 'rgba(10,14,16,0.55)';
   });
+  const btnFire = document.getElementById('btnFire');
+  const btnAim = document.getElementById('btnAim');
+  const btnPick = document.getElementById('btnPick');
+  const holdFire = (e) => { e.preventDefault(); input.touchFire = true; input.firePressed = true; };
+  const releaseFire = () => { input.touchFire = false; };
+  btnFire?.addEventListener('touchstart', holdFire, { passive: false });
+  btnFire?.addEventListener('touchend', releaseFire);
+  btnFire?.addEventListener('mousedown', holdFire);
+  btnFire?.addEventListener('mouseup', releaseFire);
+  btnAim?.addEventListener('click', () => {
+    input.touchAim = !input.touchAim;
+    btnAim.style.background = input.touchAim ? 'rgba(200,224,138,0.35)' : 'rgba(10,14,16,0.55)';
+  });
+  btnPick?.addEventListener('click', () => { input.pickPressed = true; });
 }
 
 function updateKnob(input) {

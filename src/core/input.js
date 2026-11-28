@@ -14,6 +14,13 @@ export class Input {
     this.lookDy = 0;
     this.wheel = 0;
     this.dragging = false;
+    // mouse: tiro e mira
+    this.fireHeld = false;
+    this.firePressed = false;
+    this.aimHeld = false;
+    this.pickPressed = false;
+    this.touchFire = false;
+    this.touchAim = false;
     this.dragLook = false;
     this.touch = {
       active: false,
@@ -73,8 +80,16 @@ export class Input {
       }
     });
 
-    this.dom.addEventListener('mousedown', () => { this.dragging = true; });
-    window.addEventListener('mouseup', () => { this.dragging = false; });
+    this.dom.addEventListener('mousedown', (e) => {
+      this.dragging = true;
+      if (e.button === 0) { this.fireHeld = true; this.firePressed = true; }
+      if (e.button === 2) this.aimHeld = true;
+    });
+    window.addEventListener('mouseup', (e) => {
+      this.dragging = false;
+      if (e.button === 0) this.fireHeld = false;
+      if (e.button === 2) this.aimHeld = false;
+    });
     this.dom.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('wheel', (e) => {
@@ -162,8 +177,14 @@ export class Input {
       lookDx: this.lookDx,
       lookDy: this.lookDy,
       wheel: this.wheel,
+      firePressed: this.firePressed,
+      fireHeld: this.fireHeld || this.touchFire,
+      aimHeld: this.aimHeld || this.touchAim,
+      pickPressed: this.pickPressed,
     };
 
+    this.firePressed = false;
+    this.pickPressed = false;
     this.jumpPressed = false;
     this.lookDx = 0;
     this.lookDy = 0;

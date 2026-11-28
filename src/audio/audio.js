@@ -210,6 +210,86 @@ export class AudioEngine {
     this._burst({ duration: 0.5, gain: 0.25, type: 'bandpass', freq: 2600, q: 0.7, decay: 1 });
   }
 
+  /** Tiro de pistola 9 mm: estalo seco, corpo grave e cauda de eco no vale. */
+  shot() {
+    if (!this.ready || !this.enabled) return;
+    // estalo (onda de choque)
+    this._burst({ duration: 0.075, gain: 0.55, type: 'highpass', freq: 3200, q: 0.6, decay: 0.5 });
+    // corpo do estampido
+    this._burst({ duration: 0.16, gain: 0.42, type: 'bandpass', freq: 900 + Math.random() * 300, q: 0.9, decay: 0.8 });
+    // pressão grave
+    this._thump({ freq: 118, gain: 0.4, duration: 0.19 });
+    // eco (duas reflexões, típico de vale aberto)
+    this._echo(0.16, 0.13);
+    this._echo(0.34, 0.07);
+  }
+
+  _echo(delay, gain) {
+    const ctx = this.ctx;
+    const now = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.playbackRate.value = 0.7 + Math.random() * 0.3;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 1500;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(gain, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
+    src.connect(filter).connect(g).connect(this.master);
+    src.start(now, Math.random(), 0.45);
+    src.stop(now + 0.44);
+  }
+
+  /** Gatilho no vazio. */
+  dryFire() {
+    this._burst({ duration: 0.05, gain: 0.16, type: 'bandpass', freq: 2600, q: 2.2, decay: 0.5 });
+  }
+
+  /** Recarga: `in` = carregador entrando (true) ou saindo (false). */
+  reload(inMag = false) {
+    if (inMag) {
+      this._burst({ duration: 0.09, gain: 0.2, type: 'bandpass', freq: 1500, q: 2.6, decay: 0.6 });
+      this._thump({ freq: 180, gain: 0.12, duration: 0.07 });
+    } else {
+      this._burst({ duration: 0.07, gain: 0.13, type: 'bandpass', freq: 3200, q: 3.0, decay: 0.5 });
+    }
+  }
+
+  /** Impacto da bala por material. */
+  impact(surface = 'dirt') {
+    if (!this.ready || !this.enabled) return;
+    if (surface === 'metal') {
+      this._burst({ duration: 0.09, gain: 0.2, type: 'bandpass', freq: 3600, q: 3.5, decay: 0.6 });
+      this._thump({ freq: 420, gain: 0.1, duration: 0.16 });
+    } else if (surface === 'stone' || surface === 'roof') {
+      this._burst({ duration: 0.11, gain: 0.16, type: 'bandpass', freq: 1900, q: 1.6, decay: 0.7 });
+    } else if (surface === 'wood') {
+      this._burst({ duration: 0.1, gain: 0.14, type: 'bandpass', freq: 900, q: 2.0, decay: 0.7 });
+    } else {
+      this._burst({ duration: 0.13, gain: 0.13, type: 'lowpass', freq: 620, decay: 0.9 });
+    }
+  }
+
+  /** Pistola recolhida do chão. */
+  pickup() {
+    this._burst({ duration: 0.08, gain: 0.14, type: 'highpass', freq: 2600, decay: 0.5 });
+    this._thump({ freq: 240, gain: 0.1, duration: 0.1 });
+  }
+
+  /** Porta do carro abrindo (true) ou batendo (false). */
+  door(open = true) {
+    if (!this.ready || !this.enabled) return;
+    if (open) {
+      this._burst({ duration: 0.12, gain: 0.09, type: 'bandpass', freq: 1500, q: 1.4, decay: 0.6 });
+      this._thump({ freq: 150, gain: 0.05, duration: 0.09 });
+    } else {
+      this._burst({ duration: 0.1, gain: 0.22, type: 'lowpass', freq: 900, decay: 0.7 });
+      this._thump({ freq: 88, gain: 0.3, duration: 0.16 });
+    }
+  }
+
   rustle() {
     this._burst({ duration: 0.2, gain: 0.06, type: 'highpass', freq: 2400 });
   }
