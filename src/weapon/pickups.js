@@ -35,7 +35,7 @@ function makeGlintTexture(size = GLINT_TEX_SIZE) {
 }
 
 export class PistolPickups {
-  constructor({ scene, terrain, count = 46, seed = 7331, center = { x: 0, z: 0 }, radius = 98, houses = [] }) {
+  constructor({ scene, terrain, count = 46, seed = 7331, center = { x: 0, z: 0 }, radius = 98, houses = [], firstAt = null }) {
     this.scene = scene;
     this.terrain = terrain;
     this.items = [];
@@ -49,10 +49,12 @@ export class PistolPickups {
     let tries = 0;
     while (this.items.length < count && tries < count * 40) {
       tries++;
+      // a primeira pistola fica à vista, logo à frente de onde o jogador nasce
+      const useFirst = firstAt && this.items.length === 0;
       const a = this.rng() * Math.PI * 2;
       const r = Math.sqrt(this.rng()) * radius;
-      const x = center.x + Math.cos(a) * r;
-      const z = center.z + Math.sin(a) * r;
+      const x = useFirst ? firstAt.x : center.x + Math.cos(a) * r;
+      const z = useFirst ? firstAt.z : center.z + Math.sin(a) * r;
       // evita o interior das casas
       let blocked = false;
       for (const h of houses) {

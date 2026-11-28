@@ -204,6 +204,7 @@ async function boot() {
     radius: 96,
     center: { x: 0, z: 0 },
     houses: village.houses,
+    firstAt: { x: 0.6, z: 2.6 }, // à vista quando o jogo começa
   });
   const weapon = new Weapon({
     scene, camera, RAPIER, world, terrain, audio, cars,
