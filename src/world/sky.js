@@ -236,8 +236,10 @@ export class Sky {
     this.fillLight.position.copy(this.sunDir).multiplyScalar(-60).setY(40);
     scene.add(this.fillLight);
 
-    scene.fog = new THREE.FogExp2(0xbfcbd6, 0.0019);
-    scene.background = new THREE.Color('#cfdae4');
+    // névoa com a MESMA cor do horizonte do céu: longe, o terreno se dissolve no
+    // horizonte em vez de ficar azulado (antes usava um azul mais escuro).
+    scene.fog = new THREE.FogExp2(0xdfe4df, 0.00115);
+    scene.background = new THREE.Color('#dfe4df');
 
     this._focus = new THREE.Vector3();
   }

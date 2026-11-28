@@ -28,6 +28,19 @@ export const CROUCH = {
   elbow: 24,
 };
 
+/** Pose sentada no banco do motorista (graus / metros). */
+export const SEAT = {
+  hipDrop: 0.52,   // quadril desce até o assento
+  hipBack: 0.10,
+  thigh: 84,       // coxas para frente
+  knee: 88,        // joelhos dobrados
+  ankle: 4,
+  spine: 3,
+  armForward: 48,  // mãos à frente, no volante
+  armIn: 7,
+  elbow: 60,
+};
+
 export const AIR = {
   thighUp: 24,
   kneeUp: 46,
@@ -41,11 +54,18 @@ const RUN_REF = 3.9;
 const DEG = Math.PI / 180;
 
 const FOOT_TOE_OUT = 0.13; // ~7,5° de abertura natural dos pés
+
+/** Ponto onde as mãos seguram a pistola (espaço local do personagem, +Z = frente). */
+export const AIM_GRIP = {
+  right: new THREE.Vector3(-0.085, 1.245, 0.42),
+  left: new THREE.Vector3(-0.005, 1.235, 0.375),
+};
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const _qFootWorld = new THREE.Quaternion();
 const _qFootParentWorld = new THREE.Quaternion();
 const _qFootFix = new THREE.Quaternion();
 const _vFoot = new THREE.Vector3();
+const _aimTmp = new THREE.Vector3();
 const _vWant = new THREE.Vector3();
 
 export class Character {
@@ -143,12 +163,15 @@ export class Character {
     this.footLocalFwd = this._measureFootAxes();
     this.modelOffsetY = this._calibrateFeet();
     this._calibrateOverlayDrops();
+    this.aimPose = this._calibrateAim();
     this.holder.position.y = this.modelOffsetY;
 
 
     this.time = 0;
     this.smoothedSpeed = 0;
     this.crouchT = 0;
+    this.seatT = 0;
+    this.aimT = 0;
     this.airT = 0;
     this.landT = 0;
     this.phase = 0;
@@ -402,6 +425,84 @@ export class Character {
     }
   }
 
+  /** Posição da mão em espaço de mundo (usada para segurar a pistola). */
+  handWorld(name = 'RightHand', out = new THREE.Vector3()) {
+    const b = this.bones.get(name);
+    if (!b) return out.copy(this.root.position);
+    b.updateWorldMatrix(true, false);
+    return b.getWorldPosition(out);
+  }
+
+  /**
+   * Descobre os ângulos de ombro/cotovelo (e um giro de ombro) que levam cada
+   * mão até a empunhadura da pistola: busca em grade + refino, o que funciona
+   * com qualquer rig, sem depender dos eixos dos ossos.
+   */
+  _calibrateAim() {
+    const out = {};
+    const bonesOf = (side) => ({
+      arm: side === 'right' ? this.b.rArm : this.b.lArm,
+      fore: side === 'right' ? this.b.rForeArm : this.b.lForeArm,
+      hand: this.bones.get(side === 'right' ? 'RightHand' : 'LeftHand'),
+    });
+    const base = [];
+    for (const side of ['right', 'left']) {
+      const { arm, fore } = bonesOf(side);
+      if (arm) base.push([arm, arm.quaternion.clone()]);
+      if (fore) base.push([fore, fore.quaternion.clone()]);
+    }
+    const restore = () => {
+      for (const [b, q] of base) b.quaternion.copy(q);
+    };
+    const prevPos = this.root.position.clone();
+    const prevRot = this.root.rotation.clone();
+    this.root.position.set(0, 0, 0);
+    this.root.rotation.set(0, 0, 0);
+    if (this.tracks.length) applyPose(this.tracks, [1, 0, 0], [0, 0, 0]);
+    restore();
+    this.root.updateWorldMatrix(true, true);
+    this.root.getWorldQuaternion(this._qRootWorld);
+
+    for (const side of ['right', 'left']) {
+      const { arm, fore, hand } = bonesOf(side);
+      if (!arm || !fore || !hand) continue;
+      const target = AIM_GRIP[side];
+      let best = { d: Infinity, pitch: -80, yaw: 0, roll: 0, elbow: -40 };
+      const tryPose = (pitch, yaw, roll, elbow) => {
+        restore();
+        this.pitch(arm, pitch);
+        if (yaw) this.yawBone(arm, yaw);
+        if (roll) this.rollBone(arm, roll);
+        this.pitch(fore, elbow);
+        // só a cadeia do braço precisa ser recalculada (rápido)
+        hand.updateWorldMatrix(true, false);
+        hand.getWorldPosition(_aimTmp);
+        const d = _aimTmp.distanceTo(target);
+        if (d < best.d) best = { d, pitch, yaw, roll, elbow };
+      };
+      for (let p = -118; p <= -30; p += 14) {
+        for (let y = -36; y <= 36; y += 18) {
+          for (let e = -96; e <= 6; e += 20) tryPose(p, y, 0, e);
+        }
+      }
+      const c0 = { ...best };
+      for (let p = c0.pitch - 8; p <= c0.pitch + 8; p += 4) {
+        for (let y = c0.yaw - 9; y <= c0.yaw + 9; y += 9) {
+          for (let r = -12; r <= 12; r += 12) {
+            for (let e = c0.elbow - 10; e <= c0.elbow + 10; e += 5) tryPose(p, y, r, e);
+          }
+        }
+      }
+      restore();
+      out[side] = { pitch: best.pitch, yaw: best.yaw, roll: best.roll, elbow: best.elbow, error: best.d };
+    }
+
+    this.root.position.copy(prevPos);
+    this.root.rotation.copy(prevRot);
+    this.root.updateMatrixWorld(true);
+    return out;
+  }
+
   get headWorldPosition() {
     const head = this.b.head;
     if (!head) return this._headWorld.copy(this.root.position).setY(this.root.position.y + 1.55);
@@ -541,6 +642,52 @@ export class Character {
     // agachar
     if (crouch > 0.002) this._applyCrouchPose(crouch, this.crouchDrop);
 
+    // mira com pistola: braços estendidos para frente (IK por busca, ver _calibrateAim)
+    this.aimT = damp(this.aimT, clamp(ctx.aim ?? 0, 0, 1), 11, dt);
+    const aim = this.aimT;
+    if (aim > 0.002) {
+      const lift = clamp((ctx.aimPitch || 0) / DEG, -32, 32) * 0.9;
+      for (const side of ['right', 'left']) {
+        const cfg = this.aimPose[side];
+        const arm = side === 'right' ? this.b.rArm : this.b.lArm;
+        const fore = side === 'right' ? this.b.rForeArm : this.b.lForeArm;
+        this.pitch(arm, (cfg.pitch + lift) * aim);
+        if (cfg.yaw) this.yawBone(arm, cfg.yaw * aim);
+        if (cfg.roll) this.rollBone(arm, cfg.roll * aim);
+        this.pitch(fore, (cfg.elbow - lift * 0.35) * aim);
+      }
+      // ombros e tronco acompanham a mira
+      this.yawBone(this.b.spine2, -6 * aim);
+      this.pitch(this.b.spine1, -2.5 * aim);
+      this.pitch(this.b.neck, 2 * aim);
+      this.pitch(this.b.head, 3 * aim);
+    }
+
+    // sentado no banco (motorista): coxas à frente, tronco apoiado, mãos no volante
+    this.seatT = damp(this.seatT, clamp(ctx.seated ?? 0, 0, 1), 8, dt);
+    const seat = this.seatT;
+    if (seat > 0.002) {
+      this.moveHips(-SEAT.hipDrop * seat, SEAT.hipBack * seat);
+      const seatLegs = [
+        [this.b.lUpLeg, this.b.lLeg, this.b.lFoot, 1],
+        [this.b.rUpLeg, this.b.rLeg, this.b.rFoot, -1],
+      ];
+      for (const [up, leg, foot, side] of seatLegs) {
+        this.pitch(up, -SEAT.thigh * seat);
+        this.pitch(leg, SEAT.knee * seat);
+        this.pitch(foot, -SEAT.ankle * seat);
+        this.rollBone(up, side * 6 * seat);
+      }
+      this.pitch(this.b.spine, SEAT.spine * seat);
+      this.pitch(this.b.spine1, SEAT.spine * 0.6 * seat);
+      for (const [arm, side] of [[this.b.lArm, 1], [this.b.rArm, -1]]) {
+        this.pitch(arm, -SEAT.armForward * seat);
+        this.rollBone(arm, side * SEAT.armIn * seat);
+      }
+      this.pitch(this.b.lForeArm, -SEAT.elbow * seat);
+      this.pitch(this.b.rForeArm, -SEAT.elbow * seat);
+    }
+
     // pulo / queda
     if (air > 0.002) {
       const vy = ctx.vy || 0;
@@ -568,7 +715,7 @@ export class Character {
     if (land > 0.002) this._applyLandPose(land, this.landDrop);
 
     // pés acompanham a inclinação do terreno
-    if (ctx.grounded && ctx.terrain) {
+    if (ctx.grounded && ctx.terrain && seat < 0.5) {
       const n = this.groundNormal;
       const footPitch = -Math.atan2(n.z, Math.max(0.25, n.y)) / DEG;
       const footRoll = -Math.atan2(n.x, Math.max(0.25, n.y)) / DEG;
