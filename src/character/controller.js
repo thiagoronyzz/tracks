@@ -175,18 +175,10 @@ export class PlayerController {
     }
 
     // --- rotação do personagem ---------------------------------------------
+    // sempre olha para a direção do movimento (100% alinhado para frente em todas as direções)
     if (wishLen > 0.08) {
       const desiredYaw = Math.atan2(wx, wz);
-      // quanto maior o erro, mais rápido gira: nunca "anda de lado/para trás"
-      const err = Math.abs(angleDiff(this.yaw, desiredYaw));
-      const base = this.grounded ? T.turnRate : T.turnRateAir;
-      const rate = base * (1 + Math.min(1.6, err * 1.5));
-      this.yaw = dampAngle(this.yaw, desiredYaw, rate, dt);
-      // com erro grande, encara logo a direção (sem deslizar de costas)
-      if (this.grounded && err > 1.9) {
-        const remain = Math.abs(angleDiff(this.yaw, desiredYaw));
-        if (remain > 1.2) this.yaw = desiredYaw - angleDiff(desiredYaw, this.yaw) * 0.35;
-      }
+      this.yaw = desiredYaw;
     }
 
     // --- pulo ---------------------------------------------------------------
