@@ -293,7 +293,8 @@ export class Village {
       const roofCollider = this.RAPIER.ColliderDesc.cuboid(
         w / 2 + overhangX, 0.15 / 2, roofHalfRun + overhangZ
       )
-        .setRotation(quatFromY(rotY).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(sign, 0, 0), angle * Math.PI / 180)))
+        .setRotation(new THREE.Quaternion(quat.x, quat.y, quat.z, quat.w)
+          .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(sign, 0, 0), angle * Math.PI / 180)))
         .setTranslation(p.x, cy, p.z)
         .setFriction(0.85);
       this.world.createCollider(roofCollider, body); // CORREÇÃO: usar o mesmo corpo ou novo corpo?

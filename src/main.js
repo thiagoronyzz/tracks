@@ -32,10 +32,19 @@ import { BotManager } from './bots/bots.js';
 
 // --- ESTADO GLOBAL E CONFIGURAÇÃO ---
 const hud = new HUD();
-const styleMenu = new StyleMenu({ scene: null, character: null, hud });
+let styleMenu = null;
 const audio = new AudioEngine();
 const isTouch = window.matchMedia('(pointer: coarse)').matches;
 const isSmall = Math.min(window.innerWidth, window.innerHeight) < 720;
+
+// Estas referências são usadas também pelas funções de interação declaradas
+// fora de boot(). São preenchidas antes de os controles ficarem disponíveis.
+let world = null;
+let terrain = null;
+let character = null;
+let controller = null;
+let cam = null;
+let cars = [];
 
 const MODELS = {
   avatar: '/models/avatar.glb',
@@ -279,6 +288,7 @@ async function boot() {
 
   hud.setProgress(0.04, 'iniciando a física…');
   await RAPIER.init();
+  world = new RAPIER.World({ x: 0, y: -TUNING.gravity, z: 0 });
 
   hud.setProgress(0.1, 'pintando as texturas do campo…');
   await nextFrame();
@@ -294,7 +304,7 @@ async function boot() {
 
   hud.setProgress(0.2, 'esculpindo morros e o campo…');
   await nextFrame();
-  const terrain = new Terrain({ scene, world, RAPIER, anisotropy, textures });
+  terrain = new Terrain({ scene, world, RAPIER, anisotropy, textures });
 
   hud.setProgress(0.38, 'acendendo o sol…');
   await nextFrame();
@@ -337,7 +347,7 @@ async function boot() {
     { x: -10.5, z: 8.0, yaw: 2.1, color: '#2f5d8c' },
     { x: 13.0, z: -8.5, yaw: 0.55, color: '#c9b13f' },
   ];
-  const cars = carSpots.map((spot, i) => new Car({
+  cars = carSpots.map((spot, i) => new Car({
     scene, world, RAPIER, terrain, eventQueue,
     position: { x: spot.x, y: terrain.heightAt(spot.x, spot.z), z: spot.z },
     yaw: spot.yaw,
@@ -364,15 +374,15 @@ async function boot() {
 
   hud.setProgress(0.9, 'ajustando a animação e a física do personagem…');
   await nextFrame();
-  const character = new Character({ avatar, motion, scene });
-  styleMenu.init({ scene, character, hud });
+  character = new Character({ avatar, motion, scene });
+  styleMenu = new StyleMenu({ scene, character, hud });
 
-  const controller = new PlayerController({
+  controller = new PlayerController({
     RAPIER, world, terrain, spawn: { x: 0, z: -2 },
   });
   controller.yaw = 0;
 
-  const cam = new ThirdPersonCamera({
+  cam = new ThirdPersonCamera({
     camera, world, RAPIER, terrain, playerCollider: controller.collider,
   });
   cam.yaw = Math.PI;
@@ -403,6 +413,20 @@ async function boot() {
   });
   const weaponState = { aiming: false, nearPickup: null, shots: 0 };
 
+  function pickNearbyWeapon() {
+    if (vehicle.mode !== 'foot') return;
+    const nearby = pickups.nearest(controller.position, 2.6);
+    if (!nearby) {
+      hud.toast('nenhuma pistola por perto', 1400);
+      return;
+    }
+    if (!pickups.take(nearby.item)) return;
+    weapon.addAmmo(12, 24);
+    weaponState.nearPickup = null;
+    hud.setPickupPrompt(null);
+    hud.toast('pistola coletada · 12 + 24 munições', 1800);
+  }
+
   const botManager = new BotManager({
     scene, world, RAPIER, terrain, textures,
     characterModel: MODELS.avatar,
@@ -426,18 +450,12 @@ async function boot() {
         audio.setEnabled(!audio.enabled);
         hud.toast(audio.enabled ? 'som ligado' : 'som desligado', 1400);
       }
-      if (code === 'KeyK') {
-        styleMenu.toggle();
+      if (code === 'KeyE' && state.everStarted && !state.paused) {
+        if (vehicle.mode === 'foot') enterVehicle(nearestCar());
+        else if (vehicle.mode === 'driving') exitVehicle();
       }
-      if (code === 'KeyL') {
-        styleMenu.apply();
-      }
-      if (code === 'KeyF') {
-        if (vehicle.mode === 'foot') {
-          beginManeuver('enter', nearestCar());
-        } else if (vehicle.mode === 'entering' || vehicle.mode === 'driving' || vehicle.mode === 'exiting') {
-          exitVehicle();
-        }
+      if (code === 'KeyF' && state.everStarted && !state.paused) {
+        pickNearbyWeapon();
       }
       // Troca de arma rápida (1-4)
       if (code === 'Digit1') weapon.equipType('pistol');
@@ -546,6 +564,7 @@ async function boot() {
     prevFeet.copy(curFeet);
     prevYaw = controller.yaw;
     const active = state.everStarted && !state.paused;
+    if (active && inp.pickPressed) pickNearbyWeapon();
 
     const driving = vehicle.mode === 'driving' && !!vehicle.active;
     const activeCar = vehicle.mode === 'driving' || vehicle.mode === 'entering' || vehicle.mode === 'exiting'
@@ -618,7 +637,8 @@ async function boot() {
     if (controller.justJumped) {
       audio.jump();
       controller.justJumped = false;
-    } else {
+    }
+    if (!active) {
       accumulator = 0;
       if (!state.everStarted) {
         orbit += dt * 0.18;
@@ -793,7 +813,6 @@ async function boot() {
   window.setTimeout(() => {
     hud.loadingDone();
     hud.showStart();
-    styleMenu.toggle();
   }, 180);
 
   input.dragLook = isTouch;
