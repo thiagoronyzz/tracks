@@ -26,13 +26,14 @@ import { PlayerController, PHYS_DT, TUNING } from './character/controller.js';
 import { ThirdPersonCamera } from './camera/thirdPerson.js';
 import { Car, CAR_TUNING } from './vehicle/car.js';
 import { ENTER_TIME, EXIT_TIME, maneuverCamera, maneuverPose } from './vehicle/maneuver.js';
-import { Weapon } from './weapon/weapon.js';
+import { Weapon, WEAPONS } from './weapon/weapon.js';
 import { PistolPickups } from './weapon/pickups.js';
-import { BotManager } from './bots/bots.js'; // NOVO: Gerenciador de bots
+import { BotManager } from './bots/bots.js';
 
-  const hud = new HUD();
-  const styleMenu = new StyleMenu({ scene, character, hud });
-  const audio = new AudioEngine();
+// --- ESTADO GLOBAL E CONFIGURAÇÃO ---
+const hud = new HUD();
+const styleMenu = new StyleMenu({ scene: null, character: null, hud });
+const audio = new AudioEngine();
 const isTouch = window.matchMedia('(pointer: coarse)').matches;
 const isSmall = Math.min(window.innerWidth, window.innerHeight) < 720;
 
@@ -65,8 +66,197 @@ function showError(err) {
 window.addEventListener('error', (e) => showError(e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => showError(e.reason));
 
+// --- FUNÇÕES DE MANOBRA E VEÍCULOS ---
+const _vDoor = new THREE.Vector3();
+const _vSeat = new THREE.Vector3();
+const _vRoot = new THREE.Vector3();
+const _vUpCar = new THREE.Vector3();
+const FOOT_CAM = { height: 1.42, shoulder: 0.42, distance: 4.0, fov: 62 };
+const CAR_CAM = { height: 1.12, shoulder: 0, distance: 7.4, fov: 66 };
+
+function carYawOf(c) {
+  const r = c.body.rotation();
+  carQuat.set(r.x, r.y, r.z, r.w);
+  return carEuler.setFromQuaternion(carQuat, 'YXZ').y;
+}
+
+const carGround = new THREE.Vector3();
+const carQuat = new THREE.Quaternion();
+const carEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+function carUp(c, out) {
+  const r = c.body.rotation();
+  carQuat.set(r.x, r.y, r.z, r.w);
+  return out.set(0, 1, 0).applyQuaternion(carQuat);
+}
+
+function seatRootOf(c, out = _vSeat) {
+  c.seatPosition(out);
+  carUp(c, _vUpCar);
+  out.addScaledVector(_vUpCar, -(character.measure.hipY - SEAT.hipDrop) - 0.02);
+  return out;
+}
+
+function beginManeuver(kind, c) {
+  vehicle.mode = kind === 'enter' ? 'entering' : 'exiting';
+  vehicle.active = c;
+  vehicle.closedDoor = false;
+  vehicle.maneuver = {
+    kind,
+    t: 0,
+    dur: kind === 'enter' ? ENTER_TIME : EXIT_TIME,
+    from: {
+      x: controller.position.x,
+      y: controller.position.y - controller.halfHeight - controller.radius,
+      z: controller.position.z,
+      yaw: controller.yaw,
+    },
+  };
+  c.openDoor('left', true);
+  audio.door?.(true);
+  hud.setCarPrompt(null);
+  if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
+  controller.velocity.set(0, 0, 0);
+}
+
+function updateManeuver(dt) {
+  const m = vehicle.maneuver;
+  const c = vehicle.active;
+  if (!m || !c) { vehicle.maneuver = null; return; }
+  m.t = Math.min(m.dur, m.t + dt);
+  const T = m.t / m.dur;
+  const enter = m.kind === 'enter';
+
+  const seat = seatRootOf(c, _vSeat);
+  const door = c.exitPosition(_vDoor);
+  const pose = maneuverPose(m.kind, T, {
+    from: m.from,
+    door,
+    seat,
+    carYaw: carYawOf(c),
+    heightAt: (x, z) => terrain.heightAt(x, z),
+  });
+  _vRoot.set(pose.x, pose.y, pose.z);
+
+  character.update(dt, {
+    position: _vRoot,
+    yaw: pose.yaw,
+    speed: pose.speed,
+    grounded: true,
+    vy: 0,
+    crouchAmount: pose.crouch,
+    seated: pose.seated,
+    terrain,
+    groundNormal: controller.groundNormal,
+    cameraYaw: cam.yaw,
+    cameraPitch: cam.pitch,
+    turnLean: 0,
+  });
+
+  const cams = maneuverCamera(m.kind, T, FOOT_CAM, CAR_CAM);
+  cam.height = cams.height;
+  cam.shoulder = cams.shoulder;
+  cam.desiredDistance = cams.distance;
+  cam.baseFov = cams.fov;
+
+  if (enter && T > 0.9 && !vehicle.closedDoor) {
+    vehicle.closedDoor = true;
+    c.openDoor('left', false);
+    audio.door?.(false);
+  }
+  if (enter && T > 0.78 && vehicle.mode === 'entering') {
+    vehicle.engineStarted = true;
+  }
+  if (enter && vehicle.engineStarted && !vehicle.engineOn) {
+    vehicle.engineOn = true;
+    audio.startEngine();
+    hud.setDriving(true);
+  }
+
+  if (m.t >= m.dur - 1e-4) {
+    if (enter) finishEnter();
+    else finishExit();
+  }
+  return _vRoot;
+}
+
+function enterVehicle(c) {
+  if (!c || vehicle.mode !== 'foot') return;
+  const t = c.body.translation();
+  if (Math.hypot(t.x - controller.position.x, t.z - controller.position.z) > 4.2) return;
+  vehicle.near = null;
+  vehicle.engineOn = false;
+  beginManeuver('enter', c);
+  hud.toast('entrando no carro…', 1200);
+}
+
+function finishEnter() {
+  const c = vehicle.active;
+  vehicle.maneuver = null;
+  if (!c) { vehicle.mode = 'foot'; return; }
+  c.openDoor('left', false);
+  vehicle.mode = 'driving';
+  controller.velocity.set(0, 0, 0);
+  if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
+  cam.height = 1.12;
+  cam.shoulder = 0;
+  cam.desiredDistance = 7.4;
+  cam.baseFov = 66;
+  cam.yaw = carYawOf(c);
+  if (!vehicle.engineOn) {
+    vehicle.engineOn = true;
+    audio.startEngine();
+  }
+  hud.setDriving(true);
+  hud.toast('W/S acelera e freia · A/D dirige · Espaço freio de mão', 3200);
+}
+
+function exitVehicle() {
+  const c = vehicle.active;
+  if (!c || vehicle.mode !== 'driving') return;
+  if (c.speedKmh > 22) {
+    hud.toast('pare o carro para descer', 1500);
+    return;
+  }
+  audio.stopEngine();
+  vehicle.engineOn = false;
+  beginManeuver('exit', c);
+}
+
+function finishExit() {
+  const c = vehicle.active;
+  vehicle.maneuver = null;
+  if (!c) { vehicle.mode = 'foot'; return; }
+  const p = c.exitPosition();
+  controller.respawn(p.x + (p.x - c.body.translation().x) * 0.2, p.z + (p.z - c.body.translation().z) * 0.2);
+  controller.yaw = carYawOf(c) + Math.PI * 0.5;
+  if (controller.collider?.setEnabled) controller.collider.setEnabled(true);
+  cam.height = 1.42;
+  cam.shoulder = 0.42;
+  cam.desiredDistance = 4.0;
+  cam.baseFov = 62;
+  vehicle.mode = 'foot';
+  vehicle.active = null;
+  if (!vehicle.closedDoor) {
+    vehicle.closedDoor = true;
+    c.openDoor('left', false);
+    audio.door?.(false);
+  }
+}
+
+function nearestCar() {
+  let best = null;
+  let bestD = 3.4;
+  for (const c of cars) {
+    const t = c.body.translation();
+    const d = Math.hypot(t.x - controller.position.x, t.z - controller.position.z);
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  return best;
+}
+
+// --- FUNÇÕES DE JOGO E LAÇO ---
 async function boot() {
-  // ---- renderer -----------------------------------------------------------
   const canvas = document.getElementById('scene');
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -90,7 +280,6 @@ async function boot() {
   hud.setProgress(0.04, 'iniciando a física…');
   await RAPIER.init();
 
-  // ---- texturas -----------------------------------------------------------
   hud.setProgress(0.1, 'pintando as texturas do campo…');
   await nextFrame();
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -102,10 +291,6 @@ async function boot() {
     stone: makeStoneTexture('#8f877a'),
     bark: makeBarkTexture('#5d4834'),
   };
-
-  // ---- mundo --------------------------------------------------------------
-  const world = new RAPIER.World({ x: 0, y: -TUNING.gravity, z: 0 });
-  world.timestep = PHYS_DT;
 
   hud.setProgress(0.2, 'esculpindo morros e o campo…');
   await nextFrame();
@@ -180,6 +365,7 @@ async function boot() {
   hud.setProgress(0.9, 'ajustando a animação e a física do personagem…');
   await nextFrame();
   const character = new Character({ avatar, motion, scene });
+  styleMenu.init({ scene, character, hud });
 
   const controller = new PlayerController({
     RAPIER, world, terrain, spawn: { x: 0, z: -2 },
@@ -189,7 +375,7 @@ async function boot() {
   const cam = new ThirdPersonCamera({
     camera, world, RAPIER, terrain, playerCollider: controller.collider,
   });
-  cam.yaw = Math.PI; // começa olhando o personagem de frente
+  cam.yaw = Math.PI;
   cam.pitch = 0.14;
   cam.desiredDistance = isTouch ? 4.6 : 4.0;
 
@@ -197,7 +383,6 @@ async function boot() {
     audio.footstep(info);
   };
 
-  // ---- pistolas espalhadas pelo vale, bots e sistema de tiro ---------------------
   hud.setProgress(0.95, 'espalhando as pistolas pelo campo…');
   await nextFrame();
   const pickups = new PistolPickups({
@@ -207,22 +392,22 @@ async function boot() {
     radius: 96,
     center: { x: 0, z: 0 },
     houses: village.houses,
-    firstAt: { x: 0.6, z: 2.6 }, // à vista quando o jogo começa
+    firstAt: { x: 0.6, z: 2.6 },
   });
+  
   const weapon = new Weapon({
     scene, camera, RAPIER, world, terrain, audio, cars,
     houses: village.houses,
     playerCollider: controller.collider,
+    type: 'pistol',
   });
   const weaponState = { aiming: false, nearPickup: null, shots: 0 };
 
-  // ---- BOTS (NOVO) ---------------------------------------------------------
-  // Nota: o botManager é instanciado após os carros e o personagem
   const botManager = new BotManager({
     scene, world, RAPIER, terrain, textures,
     characterModel: MODELS.avatar,
     motionModel: MODELS.motion,
-    count: 12, // 12 bots
+    count: 18,
     occupied,
     cars,
   });
@@ -254,6 +439,11 @@ async function boot() {
           exitVehicle();
         }
       }
+      // Troca de arma rápida (1-4)
+      if (code === 'Digit1') weapon.equipType('pistol');
+      if (code === 'Digit2') weapon.equipType('rifle');
+      if (code === 'Digit3') weapon.equipType('shotgun');
+      if (code === 'Digit4') weapon.equipType('smg');
     },
   });
   input.dragLook = isTouch;
@@ -261,202 +451,6 @@ async function boot() {
     input.touch.active = true;
     hud.setTouchMode(true);
     bindTouchControls(input);
-  }
-
-  const carGround = new THREE.Vector3();
-  const carQuat = new THREE.Quaternion();
-  const carEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-
-  function carYawOf(c) {
-    const r = c.body.rotation();
-    carQuat.set(r.x, r.y, r.z, r.w);
-    return carEuler.setFromQuaternion(carQuat, 'YXZ').y;
-  }
-
-  // ---------- entrar / sair do carro (animação de verdade) -------------------
-  const _vDoor = new THREE.Vector3();
-  const _vSeat = new THREE.Vector3();
-  const _vRoot = new THREE.Vector3();
-  const _vUpCar = new THREE.Vector3();
-  const FOOT_CAM = { height: 1.42, shoulder: 0.42, distance: 4.0, fov: 62 };
-  const CAR_CAM = { height: 1.12, shoulder: 0, distance: 7.4, fov: 66 };
-
-  function carUp(c, out) {
-    const r = c.body.rotation();
-    carQuat.set(r.x, r.y, r.z, r.w);
-    return out.set(0, 1, 0).applyQuaternion(carQuat);
-  }
-
-  /** Posição do root do personagem sentado: o quadril fica sobre o assento. */
-  function seatRootOf(c, out = _vSeat) {
-    c.seatPosition(out);
-    carUp(c, _vUpCar);
-    out.addScaledVector(_vUpCar, -(character.measure.hipY - SEAT.hipDrop) - 0.02);
-    return out;
-  }
-
-  function beginManeuver(kind, c) {
-    vehicle.mode = kind === 'enter' ? 'entering' : 'exiting';
-    vehicle.active = c;
-    vehicle.closedDoor = false;
-    vehicle.maneuver = {
-      kind,
-      t: 0,
-      dur: kind === 'enter' ? ENTER_TIME : EXIT_TIME,
-      from: {
-        x: controller.position.x,
-        y: controller.position.y - controller.halfHeight - controller.radius,
-        z: controller.position.z,
-        yaw: controller.yaw,
-      },
-    };
-    c.openDoor('left', true);
-    audio.door?.(true);
-    hud.setCarPrompt(null);
-    if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
-    controller.velocity.set(0, 0, 0);
-  }
-
-  const shortAngle = (a, b, u) => a + angleDiff(a, b) * u;
-
-  /** Avança a animação de entrar/sair: caminhada, arco para dentro, pose sentada. */
-  function updateManeuver(dt) {
-    const m = vehicle.maneuver;
-    const c = vehicle.active;
-    if (!m || !c) { vehicle.maneuver = null; return; }
-    m.t = Math.min(m.dur, m.t + dt);
-    const T = m.t / m.dur;
-    const enter = m.kind === 'enter';
-
-    const seat = seatRootOf(c, _vSeat);
-    const door = c.exitPosition(_vDoor);
-    const pose = maneuverPose(m.kind, T, {
-      from: m.from,
-      door,
-      seat,
-      carYaw: carYawOf(c),
-      heightAt: (x, z) => terrain.heightAt(x, z),
-    });
-    _vRoot.set(pose.x, pose.y, pose.z);
-
-    character.update(dt, {
-      position: _vRoot,
-      yaw: pose.yaw,
-      speed: pose.speed,
-      grounded: true,
-      vy: 0,
-      crouchAmount: pose.crouch,
-      seated: pose.seated,
-      terrain,
-      groundNormal: controller.groundNormal,
-      cameraYaw: cam.yaw,
-      cameraPitch: cam.pitch,
-      turnLean: 0,
-    });
-
-    // câmera acompanha a transição (aproxima/afasta suavemente)
-    const cams = maneuverCamera(m.kind, T, FOOT_CAM, CAR_CAM);
-    cam.height = cams.height;
-    cam.shoulder = cams.shoulder;
-    cam.desiredDistance = cams.distance;
-    cam.baseFov = cams.fov;
-
-    // porta fecha assim que o corpo está dentro (ou abre ao começar a sair)
-    if (enter && T > 0.9 && !vehicle.closedDoor) {
-      vehicle.closedDoor = true;
-      c.openDoor('left', false);
-      audio.door?.(false);
-    }
-    if (enter && T > 0.78 && vehicle.mode === 'entering') {
-      // motorista já no banco: liga o motor antes do fim da animação
-      vehicle.engineStarted = true;
-    }
-    if (enter && vehicle.engineStarted && !vehicle.engineOn) {
-      vehicle.engineOn = true;
-      audio.startEngine();
-      hud.setDriving(true);
-    }
-
-    if (m.t >= m.dur - 1e-4) {
-      if (enter) finishEnter();
-      else finishExit();
-    }
-    return _vRoot;
-  }
-
-  function enterVehicle(c) {
-    if (!c || vehicle.mode !== 'foot') return;
-    const t = c.body.translation();
-    if (Math.hypot(t.x - controller.position.x, t.z - controller.position.z) > 4.2) return;
-    vehicle.near = null;
-    vehicle.engineOn = false;
-    beginManeuver('enter', c);
-    hud.toast('entrando no carro…', 1200);
-  }
-
-  function finishEnter() {
-    const c = vehicle.active;
-    vehicle.maneuver = null;
-    if (!c) { vehicle.mode = 'foot'; return; }
-    c.openDoor('left', false);
-    vehicle.mode = 'driving';
-    controller.velocity.set(0, 0, 0);
-    if (controller.collider?.setEnabled) controller.collider.setEnabled(false);
-    cam.height = 1.12;
-    cam.shoulder = 0;
-    cam.desiredDistance = 7.4;
-    cam.baseFov = 66;
-    cam.yaw = carYawOf(c);
-    if (!vehicle.engineOn) {
-      vehicle.engineOn = true;
-      audio.startEngine();
-    }
-    hud.setDriving(true);
-    hud.toast('W/S acelera e freia · A/D dirige · Espaço freio de mão', 3200);
-  }
-
-  function exitVehicle() {
-    const c = vehicle.active;
-    if (!c || vehicle.mode !== 'driving') return;
-    if (c.speedKmh > 22) {
-      hud.toast('pare o carro para descer', 1500);
-      return;
-    }
-    audio.stopEngine();
-    vehicle.engineOn = false;
-    beginManeuver('exit', c);
-  }
-
-  function finishExit() {
-    const c = vehicle.active;
-    vehicle.maneuver = null;
-    if (!c) { vehicle.mode = 'foot'; return; }
-    const p = c.exitPosition();
-    controller.respawn(p.x + (p.x - c.body.translation().x) * 0.2, p.z + (p.z - c.body.translation().z) * 0.2);
-    controller.yaw = carYawOf(c) + Math.PI * 0.5;
-    if (controller.collider?.setEnabled) controller.collider.setEnabled(true);
-    cam.height = 1.42;
-    cam.shoulder = 0.42;
-    cam.desiredDistance = 4.0;
-    cam.baseFov = 62;
-    vehicle.mode = 'foot';
-    vehicle.active = null;
-    if (!vehicle.closedDoor) {
-      vehicle.closedDoor = true;
-      c.openDoor('left', false);
-      audio.door?.(false);
-    }
-  }
-
-  function nearestCar() {
-    let best = null;
-    let bestD = 3.4;
-    for (const c of cars) {
-      const t = c.body.translation();
-      const d = Math.hypot(t.x - controller.position.x, t.z - controller.position.z);
-      if (d < bestD) { bestD = d; best = c; }
-    }
-    return best;
   }
 
   function startGame() {
@@ -474,7 +468,7 @@ async function boot() {
     if (!isTouch) {
       try {
         input.requestPointerLock();
-      } catch (e) { /* alguns navegadores bloqueiam; cai no arrastar */ }
+      } catch (e) {}
       window.setTimeout(() => {
         if (!input.pointerLocked) {
           input.dragLook = true;
@@ -532,7 +526,6 @@ async function boot() {
     const dt = clamp(rawDt, 0.0002, 0.05);
     time += dt;
 
-    // fps médio
     fpsTimer += rawDt;
     fpsFrames++;
     if (fpsTimer > 0.5) {
@@ -546,7 +539,6 @@ async function boot() {
     const inp = input.poll();
     if (inp.lookDx || inp.lookDy) cam.look(inp.lookDx, inp.lookDy);
 
-    // mira (botão direito) só a pé
     const canAim = vehicle.mode === 'foot' && weapon.equipped && state.everStarted && !state.paused;
     weaponState.aiming = canAim && !!inp.aimHeld;
     if (inp.wheel) cam.zoom(inp.wheel);
@@ -588,7 +580,6 @@ async function boot() {
             c.update(PHYS_DT, {});
           }
         }
-        // ATUALIZAÇÃO: Bots também atualizam a cada passo físico
         botManager.update(PHYS_DT);
 
         world.step(eventQueue);
@@ -598,7 +589,6 @@ async function boot() {
       }
       if (steps === 6) accumulator = 0;
       for (const c of cars) c.syncVisual();
-      // Bots sincronizam visualmente
       botManager.syncVisual();
 
       // ---- tiro ----
@@ -607,8 +597,8 @@ async function boot() {
           const shot = weapon.fire();
           if (shot && !shot.empty) {
             weaponState.shots++;
-            cam.addRecoil(WEAPON.recoilKick);
-            cam.addShake(WEAPON.recoilShake);
+            cam.addRecoil(weapon.config.recoilKick);
+            cam.addShake(weapon.config.recoilShake);
             if (shot.point) hud.hitMarker(shot.surface === 'metal');
           } else if (shot?.empty && inp.firePressed && !weaponState.emptyNotified) {
             weaponState.emptyNotified = true;
@@ -647,7 +637,6 @@ async function boot() {
     turnLean = lerp(turnLean, clamp(yawDelta / Math.max(dt, 0.001) * 0.22, -1, 1), 1 - Math.exp(-6 * dt));
 
     if (driving && activeCar) {
-      // motorista visível no banco, mãos no volante
       seatRootOf(activeCar, _vRoot);
       character.update(dt, {
         position: _vRoot,
@@ -679,7 +668,6 @@ async function boot() {
       });
     }
 
-    // alvo da câmera: personagem a pé ou o carro
     let camFeet = vehicle.maneuver ? _vRoot : feetPos;
     let camYawTarget = vehicle.maneuver ? character.root.rotation.y : yawRender;
     let camSpeed = controller.speed;
@@ -703,7 +691,6 @@ async function boot() {
       phase: camPhase,
     });
 
-    // pistola na mão + efeitos
     weapon.update(dt, {
       character,
       aiming: weaponState.aiming,
@@ -712,11 +699,10 @@ async function boot() {
     });
     pickups.update(dt, time, controller.position);
 
-    // aviso de coleta
     const near = vehicle.mode === 'foot' ? pickups.nearest(controller.position, 2.6) : null;
     if ((near?.item || null) !== (weaponState.nearPickup?.item || null)) {
       weaponState.nearPickup = near;
-      hud.setPickupPrompt(near ? `pegar pistola (${pickups.remaining} no campo)` : null);
+      hud.setPickupPrompt(near ? `pegar ${weapon.config.name.toLowerCase()} (${pickups.remaining} no campo)` : null);
     }
 
     grass.update(time, camFeet);
@@ -763,7 +749,6 @@ async function boot() {
       }
     }
 
-    // ---- qualidade adaptativa --------------------------------------------
     qualityCooldown -= dt;
     if (state.averageFps < 42) lowFpsTime += dt;
     else lowFpsTime = Math.max(0, lowFpsTime - dt * 0.5);
@@ -801,7 +786,6 @@ async function boot() {
     if (document.hidden) pauseGame();
   });
 
-  // primeiro frame (compila shaders antes de liberar o jogo)
   hud.setProgress(0.97, 'compilando o cenário…');
   await nextFrame();
   renderer.compile(scene, camera);
@@ -809,7 +793,6 @@ async function boot() {
   window.setTimeout(() => {
     hud.loadingDone();
     hud.showStart();
-    // Abre o menu de estilo no início para o jogador escolher
     styleMenu.toggle();
   }, 180);
 
@@ -817,7 +800,6 @@ async function boot() {
   last = performance.now();
   requestAnimationFrame(frame);
 
-  // expõe para depuração no console
   window.__game = { scene, camera, renderer, terrain, controller, character, grass, sky, world, state, cars, vehicle, bots: botManager, styleMenu };
 }
 
