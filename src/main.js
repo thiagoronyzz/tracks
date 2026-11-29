@@ -26,7 +26,7 @@ import { PlayerController, PHYS_DT, TUNING } from './character/controller.js';
 import { ThirdPersonCamera } from './camera/thirdPerson.js';
 import { Car, CAR_TUNING } from './vehicle/car.js';
 import { ENTER_TIME, EXIT_TIME, maneuverCamera, maneuverPose } from './vehicle/maneuver.js';
-import { Weapon, WEAPON } from './weapon/weapon.js';
+import { Weapon } from './weapon/weapon.js';
 import { PistolPickups } from './weapon/pickups.js';
 import { BotManager } from './bots/bots.js'; // NOVO: Gerenciador de bots
 

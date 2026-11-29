@@ -275,9 +275,15 @@ export class Scenery {
       _s.set(s * this.rng.range(0.8, 1.3), s * this.rng.range(0.6, 1.0), s * this.rng.range(0.8, 1.3));
       _m.compose(_p, _q, _s);
       mesh.setMatrixAt(placed, _m);
+      // Colisor esférico para a pedra (ajustado para evitar atravessar/entrar na pedra)
       addBallCollider(this.world, this.RAPIER, {
         x, y: y + s * 0.25, z,
         radius: Math.max(0.35, s * 1.05),
+      });
+      // Colisor de caixa adicional para base da pedra (estabilidade)
+      addBoxCollider(this.world, this.RAPIER, {
+        x, y: y + s * 0.1, z,
+        hx: Math.max(0.35, s * 1.05), hy: s * 0.15, hz: Math.max(0.35, s * 1.05),
       });
       this.occupied.push({ x, z, r: s });
       placed++;
