@@ -1,4 +1,4 @@
-// Interface: carregamento, início, pausa, fôlego, FPS e avisos.
+// Interface: carregamento, início, pausa, fôlego, FPS, avisos e menu de estilo.
 
 export class HUD {
   constructor() {
@@ -184,5 +184,14 @@ export class HUD {
     if (text) text.textContent = message;
     box?.classList.remove('hidden');
     this.loading?.classList.add('hidden');
+  }
+
+  // Acessibilidade para o menu de estilo
+  hideGame() {
+    this.hud?.classList.add('hidden');
+  }
+
+  showGame() {
+    this.hud?.classList.remove('hidden');
   }
 }

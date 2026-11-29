@@ -278,7 +278,7 @@ export class Weapon {
     // ---- empunhadura: a mão direita segura o punho ----
     const character = ctx.character;
     const hand = character.handWorld('RightHand', _v1);
-    const camPos = this.camera.getWorldPosition(_v2);
+    // Posiciona a arma exatamente no punho (sem deslocamentos que quebram a mão)
     const aimP = this.aimPoint(this._aimPoint);
     // a arma aponta do punho até o ponto de mira
     this._dir.copy(aimP).sub(hand);
@@ -293,13 +293,8 @@ export class Weapon {
     this.pistol.group.quaternion.setFromRotationMatrix(_m);
     // recuo: a arma sobe e volta
     this.pistol.group.rotateX(-this.kick * 0.16 - (this.reloading ? 0.5 : 0));
-    // assenta o punho na mão, um pouco à frente do punho do osso
-    // o osso da mão fica no punho: adianta a arma até a palma, para o cano e o
-    // ferrolho aparecerem à frente dos dedos
-    this.pistol.group.position.copy(hand)
-      .addScaledVector(this._dir, 0.055)
-      .addScaledVector(right, 0.024 * this.aimT)
-      .addScaledVector(up, -0.016);
+    // assenta o punho na mão, sem deslocamentos (corrigido o bug da arma fora da mão)
+    this.pistol.group.position.copy(hand);
     this.pistol.group.updateMatrixWorld(true);
 
     this.pistol.muzzle.getWorldPosition(this._muzzleWorld);

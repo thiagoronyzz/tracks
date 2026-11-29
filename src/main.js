@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 import { HUD } from './ui/hud.js';
+import { StyleMenu } from './ui/styleMenu.js';
 import { Input } from './core/input.js';
 import { AudioEngine } from './audio/audio.js';
 import { angleDiff, clamp, dampAngle, lerp, smoothstep } from './core/math.js';
@@ -27,9 +28,11 @@ import { Car, CAR_TUNING } from './vehicle/car.js';
 import { ENTER_TIME, EXIT_TIME, maneuverCamera, maneuverPose } from './vehicle/maneuver.js';
 import { Weapon, WEAPON } from './weapon/weapon.js';
 import { PistolPickups } from './weapon/pickups.js';
+import { BotManager } from './bots/bots.js'; // NOVO: Gerenciador de bots
 
-const hud = new HUD();
-const audio = new AudioEngine();
+  const hud = new HUD();
+  const styleMenu = new StyleMenu({ scene, character, hud });
+  const audio = new AudioEngine();
 const isTouch = window.matchMedia('(pointer: coarse)').matches;
 const isSmall = Math.min(window.innerWidth, window.innerHeight) < 720;
 
@@ -194,7 +197,7 @@ async function boot() {
     audio.footstep(info);
   };
 
-  // ---- pistolas espalhadas pelo vale e sistema de tiro ---------------------
+  // ---- pistolas espalhadas pelo vale, bots e sistema de tiro ---------------------
   hud.setProgress(0.95, 'espalhando as pistolas pelo campo…');
   await nextFrame();
   const pickups = new PistolPickups({
@@ -213,6 +216,17 @@ async function boot() {
   });
   const weaponState = { aiming: false, nearPickup: null, shots: 0 };
 
+  // ---- BOTS (NOVO) ---------------------------------------------------------
+  // Nota: o botManager é instanciado após os carros e o personagem
+  const botManager = new BotManager({
+    scene, world, RAPIER, terrain, textures,
+    characterModel: MODELS.avatar,
+    motionModel: MODELS.motion,
+    count: 12, // 12 bots
+    occupied,
+    cars,
+  });
+
   // ---- entrada ------------------------------------------------------------
   const input = new Input({
     domElement: canvas,
@@ -227,43 +241,13 @@ async function boot() {
         audio.setEnabled(!audio.enabled);
         hud.toast(audio.enabled ? 'som ligado' : 'som desligado', 1400);
       }
+      if (code === 'KeyK') {
+        styleMenu.toggle();
+      }
+      if (code === 'KeyL') {
+        styleMenu.apply();
+      }
       if (code === 'KeyF') {
-        const near = pickups.nearest(controller.position, 2.6);
-        if (near && vehicle.mode === 'foot') {
-          pickups.take(near.item);
-          if (weapon.equipped) weapon.addAmmo(WEAPON.magSize, WEAPON.reserveStart);
-          else weapon.equip(true);
-          audio.pickup();
-          hud.toast(`pistola 9 mm — ${weapon.ammo} + ${weapon.reserve} munições`, 2200);
-          hud.setPickupPrompt(null);
-        } else if (vehicle.mode === 'foot') {
-          hud.toast('nenhuma pistola por perto', 1200);
-        }
-      }
-      if (code === 'KeyG') {
-        if (weapon.equipped) {
-          if (weapon.startReload()) hud.toast('recarregando…', 900);
-          else if (weapon.reserve <= 0) hud.toast('sem munição reserva', 1200);
-          else hud.toast('carregador cheio', 1000);
-        }
-      }
-      if (code === 'KeyE') {
-        if (vehicle.mode === 'foot' && vehicle.near) enterVehicle(vehicle.near);
-        else if (vehicle.mode === 'driving') exitVehicle();
-      }
-      if (code === 'KeyR') {
-        if (vehicle.mode === 'driving' && vehicle.active) {
-          vehicle.active.respawn();
-          hud.toast('carro de volta ao lugar', 1600);
-        } else {
-          controller.respawn(0, -2);
-          hud.toast('voltando ao centro do vale', 1600);
-        }
-      }
-      if (code === 'Escape' && state.everStarted && !state.paused) {
-        pauseGame();
-      }
-    },
   });
   input.dragLook = isTouch;
   if (isTouch) {
@@ -601,6 +585,9 @@ async function boot() {
             c.update(PHYS_DT, {});
           }
         }
+        // ATUALIZAÇÃO: Bots também atualizam a cada passo físico
+        botManager.update(PHYS_DT);
+
         world.step(eventQueue);
         for (const c of cars) c.handleContactEvents(eventQueue);
         accumulator -= PHYS_DT;
@@ -608,6 +595,8 @@ async function boot() {
       }
       if (steps === 6) accumulator = 0;
       for (const c of cars) c.syncVisual();
+      // Bots sincronizam visualmente
+      botManager.syncVisual();
 
       // ---- tiro ----
       if (vehicle.mode === 'foot' && weapon.equipped) {
@@ -644,6 +633,7 @@ async function boot() {
         cam.pitch = 0.16;
       }
       for (const c of cars) c.syncVisual();
+      botManager.syncVisual();
     }
 
     currentFeet(curFeet);
@@ -818,6 +808,8 @@ async function boot() {
   window.setTimeout(() => {
     hud.loadingDone();
     hud.showStart();
+    // Abre o menu de estilo no início para o jogador escolher
+    styleMenu.toggle();
   }, 180);
 
   input.dragLook = isTouch;
@@ -825,7 +817,7 @@ async function boot() {
   requestAnimationFrame(frame);
 
   // expõe para depuração no console
-  window.__game = { scene, camera, renderer, terrain, controller, character, grass, sky, world, state, cars, vehicle };
+  window.__game = { scene, camera, renderer, terrain, controller, character, grass, sky, world, state, cars, vehicle, bots: botManager, styleMenu };
 }
 
 function bindTouchControls(input) {
@@ -862,13 +854,53 @@ function bindTouchControls(input) {
     btnAim.style.background = input.touchAim ? 'rgba(200,224,138,0.35)' : 'rgba(10,14,16,0.55)';
   });
   btnPick?.addEventListener('click', () => { input.pickPressed = true; });
-}
+  // ---- pistolas espalhadas pelo vale e sistema de tiro ---------------------
+  hud.setProgress(0.95, 'espalhando as pistolas pelo campo…');
+  await nextFrame();
+  const pickups = new PistolPickups({
+    scene,
+    terrain,
+    count: 48,
+    radius: 96,
+    center: { x: 0, z: 0 },
+    houses: village.houses,
+    firstAt: { x: 0.6, z: 2.6 }, // à vista quando o jogo começa
+  });
+  const weapon = new Weapon({
+    scene, camera, RAPIER, world, terrain, audio, cars,
+    houses: village.houses,
+    playerCollider: controller.collider,
+  });
+  const weaponState = { aiming: false, nearPickup: null, shots: 0 };
 
-function updateKnob(input) {
-  const knob = document.getElementById('knob');
-  if (!knob) return;
-  const v = input.touch.moveValue;
-  knob.style.transform = `translate(${v.x * 38}px, ${v.y * 38}px)`;
-}
+  // ---- BOTS (NOVO) ---------------------------------------------------------
+  // Nota: o botManager é instanciado após os carros e o personagem
+  const botManager = new BotManager({
+    scene, world, RAPIER, terrain, textures,
+    characterModel: MODELS.avatar,
+    motionModel: MODELS.motion,
+    count: 12, // 12 bots
+    occupied,
+    cars,
+  });
 
-boot().catch(showError);
+  // ---- entrada ------------------------------------------------------------
+  const input = new Input({
+    domElement: canvas,
+    onPointerLockChange: (locked) => {
+      if (!locked && state.everStarted && !state.paused && !input.dragLook && !isTouch) {
+        pauseGame();
+      }
+    },
+    onAction: (code) => {
+      if (code === 'KeyH') hud.toggleHelp();
+      if (code === 'KeyM') {
+        audio.setEnabled(!audio.enabled);
+        hud.toast(audio.enabled ? 'som ligado' : 'som desligado', 1400);
+      }
+      if (code === 'KeyK') {
+        styleMenu.toggle();
+      }
+      if (code === 'KeyL') {
+        styleMenu.apply();
+      }
