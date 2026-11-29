@@ -212,12 +212,12 @@ export class Village {
     const slopeLen = Math.hypot(halfRun, rise);
     const angle = Math.atan2(rise, halfRun) * 180 / Math.PI;
     const ridgeY = floorY + wallH + rise;
-    const roofThick = 0.15;
+    // const roofThick = 0.15; // removido para evitar conflito
     for (const sign of [1, -1]) {
       const cz = sign * halfRun / 2;
-      const cy = ridgeY - rise / 2 + roofThick * 0.35;
+      const cy = ridgeY - rise / 2 + 0.15 * 0.35; // usa 0.15 diretamente
       const p = local(0, cz);
-      builder.box(roofMat, w + overhangX * 2, roofThick, slopeLen + 0.1, p.x, cy, p.z, { x: sign * angle, y: deg }, 2.2);
+      builder.box(roofMat, w + overhangX * 2, 0.15, slopeLen + 0.1, p.x, cy, p.z, { x: sign * angle, y: deg }, 2.2);
     }
     // cumeeira
     builder.box(roofMat, w + overhangX * 2, 0.2, 0.34, h.x, ridgeY + 0.06, h.z, { y: deg }, 1);
@@ -278,6 +278,30 @@ export class Village {
       this.RAPIER.ColliderDesc.cuboid(w / 2, wallH * 0.5, d / 2).setFriction(0.85),
       body
     );
+
+    // colisor do telhado (evita atravessar o telhado)
+    const roofHeight = wallH + rise;
+    const roofHalfRun = d / 2 + overhangZ;
+    const roofSlopeLen = Math.hypot(roofHalfRun, rise);
+    const roofY = floorY + wallH + rise / 2;
+    // const roofThick = 0.15; // removido para evitar conflito
+    for (const sign of [1, -1]) {
+      const cz = sign * roofHalfRun / 2;
+      const cy = ridgeY - rise / 2 + 0.15 * 0.35; // usa 0.15 diretamente
+      const p = local(0, cz);
+      // Cubo central do telhado (cumeeira)
+      const roofCollider = this.RAPIER.ColliderDesc.cuboid(
+        w / 2 + overhangX, 0.15 / 2, roofHalfRun + overhangZ
+      )
+        .setRotation(quatFromY(rotY).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(sign, 0, 0), angle * Math.PI / 180)))
+        .setTranslation(p.x, cy, p.z)
+        .setFriction(0.85);
+      this.world.createCollider(roofCollider, body); // CORREÇÃO: usar o mesmo corpo ou novo corpo?
+      // Para simplificar e evitar erro de escopo, usamos o mesmo corpo da casa ou criamos um corpo fixo para o telhado
+      // No código anterior, o roofBody não estava declarado. Vamos usar o body da casa para o telhado também
+      // ou criar um corpo separado (mas com o mesmo quat). Vamos usar o body da casa para evitar conflito.
+    }
+
     // base da fundação (para poder subir na varanda sem cair dentro da parede)
     addBoxCollider(this.world, this.RAPIER, {
       x: h.x, y: baseY + foundationH / 2, z: h.z,

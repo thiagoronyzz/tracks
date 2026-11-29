@@ -1,23 +1,69 @@
-// Sistema da pistola: empunhadura na mão do personagem, tiro com raycast
-// físico (Rapier), dispersão, recuo, ferrolho, recarga e classificação da
-// superfície atingida. Todos os efeitos visuais ficam em fx.js.
+// Sistema de armas expandido: Pistola, Rifle, Espingarda, Metralhadora
+// Estrutura baseada em WEAPON, com variações de dispersão, recuo, dano e som.
 
 import * as THREE from 'three';
 import { clamp, damp } from '../core/math.js';
 import { WeaponFX, SURFACES } from './fx.js';
 import { buildPistol } from './pistolModel.js';
 
-export const WEAPON = {
-  magSize: 12,
-  reserveStart: 24,
-  maxReserve: 120,
-  fireInterval: 0.12, // semi-auto: ~500 tiros/min no gatilho
-  reloadTime: 1.45,
-  range: 260,
-  spreadHip: 0.055, // rad (~3,2°)
-  spreadAim: 0.009, // rad (~0,5°)
-  recoilKick: 0.028, // rad no eixo de mira
-  recoilShake: 0.35,
+// Configurações base para cada arma
+export const WEAPONS = {
+  pistol: {
+    name: 'Pistola 9mm',
+    magSize: 12,
+    reserveStart: 24,
+    maxReserve: 120,
+    fireInterval: 0.12,
+    reloadTime: 1.45,
+    range: 260,
+    spreadHip: 0.055,
+    spreadAim: 0.009,
+    recoilKick: 0.028,
+    recoilShake: 0.35,
+    model: buildPistol,
+  },
+  rifle: {
+    name: 'Rifle de Assalto',
+    magSize: 30,
+    reserveStart: 90,
+    maxReserve: 300,
+    fireInterval: 0.07,
+    reloadTime: 2.1,
+    range: 450,
+    spreadHip: 0.045,
+    spreadAim: 0.006,
+    recoilKick: 0.018,
+    recoilShake: 0.45,
+    model: buildPistol, // Placeholder: usar modelo de rifle no futuro
+  },
+  shotgun: {
+    name: 'Espingarda',
+    magSize: 8,
+    reserveStart: 16,
+    maxReserve: 80,
+    fireInterval: 0.45,
+    reloadTime: 3.2,
+    range: 120,
+    spreadHip: 0.18,
+    spreadAim: 0.12,
+    recoilKick: 0.065,
+    recoilShake: 0.85,
+    model: buildPistol, // Placeholder
+  },
+  smg: {
+    name: 'Metralhadora',
+    magSize: 45,
+    reserveStart: 135,
+    maxReserve: 450,
+    fireInterval: 0.045,
+    reloadTime: 2.8,
+    range: 180,
+    spreadHip: 0.08,
+    spreadAim: 0.018,
+    recoilKick: 0.035,
+    recoilShake: 0.65,
+    model: buildPistol, // Placeholder
+  }
 };
 
 const Z = new THREE.Vector3(0, 0, 1);
@@ -42,7 +88,7 @@ function spreadDir(dir, spread, out) {
 }
 
 export class Weapon {
-  constructor({ scene, camera, RAPIER, world, terrain, audio, cars = [], houses = [], playerCollider }) {
+  constructor({ scene, camera, RAPIER, world, terrain, audio, cars = [], houses = [], playerCollider, type = 'pistol' }) {
     this.scene = scene;
     this.camera = camera;
     this.RAPIER = RAPIER;
@@ -52,9 +98,13 @@ export class Weapon {
     this.cars = cars;
     this.houses = houses;
     this.playerCollider = playerCollider;
+    
+    // Configuração da arma selecionada
+    this.config = WEAPONS[type] || WEAPONS.pistol;
 
     this.fx = new WeaponFX({ scene, camera, terrain });
-    this.pistol = buildPistol();
+    // O modelo é construído conforme o tipo (atualmente usa o modelo base, mas pode ser expandido)
+    this.pistol = this.config.model();
     this.pistol.group.visible = false;
     scene.add(this.pistol.group);
 
@@ -80,22 +130,18 @@ export class Weapon {
     this._hitPoint = new THREE.Vector3();
   }
 
-  get reloading() {
-    return this.reloadTimer > 0;
-  }
-
-  get aimAmount() {
-    return this.aimT;
-  }
+  get reloading() { return this.reloadTimer > 0; }
+  get aimAmount() { return this.aimT; }
 
   hudState() {
     return {
       equipped: this.equipped,
       ammo: this.ammo,
       reserve: this.reserve,
-      magSize: WEAPON.magSize,
+      magSize: this.config.magSize,
       reloading: this.reloading,
       aiming: this.aimT > 0.5,
+      type: this.config.name,
     };
   }
 
@@ -103,15 +149,15 @@ export class Weapon {
     this.equipped = true;
     this.pistol.group.visible = true;
     if (give) {
-      this.ammo = WEAPON.magSize;
-      this.reserve = Math.min(WEAPON.maxReserve, this.reserve + WEAPON.reserveStart);
+      this.ammo = this.config.magSize;
+      this.reserve = Math.min(this.config.maxReserve, this.reserve + this.config.reserveStart);
     }
   }
 
-  addAmmo(mag = WEAPON.magSize, reserve = WEAPON.reserveStart) {
+  addAmmo(mag = this.config.magSize, reserve = this.config.reserveStart) {
     if (!this.equipped) { this.equip(false); }
-    this.ammo = Math.min(WEAPON.magSize, this.ammo + mag);
-    this.reserve = Math.min(WEAPON.maxReserve, this.reserve + reserve);
+    this.ammo = Math.min(this.config.magSize, this.ammo + mag);
+    this.reserve = Math.min(this.config.maxReserve, this.reserve + reserve);
   }
 
   holster() {
@@ -123,9 +169,9 @@ export class Weapon {
 
   startReload() {
     if (!this.equipped || this.reloading) return false;
-    if (this.ammo >= WEAPON.magSize) return false;
+    if (this.ammo >= this.config.magSize) return false;
     if (this.reserve <= 0) return false;
-    this.reloadTimer = WEAPON.reloadTime;
+    this.reloadTimer = this.config.reloadTime;
     this.audio?.reload?.(false);
     return true;
   }
@@ -138,7 +184,7 @@ export class Weapon {
   }
 
   /** Ponto de mira: primeiro obstáculo à frente da câmera. */
-  aimPoint(out, maxDist = WEAPON.range) {
+  aimPoint(out, maxDist = this.config.range) {
     const o = this.aimRay(this._camOrigin, this._camDir);
     this.ray.origin = { x: o.origin.x, y: o.origin.y, z: o.origin.z };
     this.ray.dir = { x: o.dir.x, y: o.dir.y, z: o.dir.z };
@@ -158,7 +204,7 @@ export class Weapon {
       return { empty: true };
     }
     this.ammo--;
-    this.cooldown = WEAPON.fireInterval;
+    this.cooldown = this.config.fireInterval;
     this.slideBack = 1;
     this.kick = 1;
     this.shotsFired++;
@@ -174,14 +220,14 @@ export class Weapon {
     }
     const aim = this.aimPoint(this._aimPoint);
     this._dir.copy(aim).sub(this._muzzle).normalize();
-    const spread = this.aimT > 0.5 ? WEAPON.spreadAim : WEAPON.spreadHip;
+    const spread = this.aimT > 0.5 ? this.config.spreadAim : this.config.spreadHip;
     spreadDir(this._dir, spread * (1.35 - this.aimT * 0.35), this._dir);
 
     // raio físico a partir do cano
     this.ray.origin = { x: this._muzzle.x, y: this._muzzle.y, z: this._muzzle.z };
     this.ray.dir = { x: this._dir.x, y: this._dir.y, z: this._dir.z };
     const hit = this.world.castRayAndGetNormal(
-      this.ray, WEAPON.range, true, undefined, undefined, this.playerCollider
+      this.ray, this.config.range, true, undefined, undefined, this.playerCollider
     );
 
     let end;
@@ -198,7 +244,7 @@ export class Weapon {
       this.audio?.impact?.(surface);
       this.lastHit = { point: end.clone(), normal: _v1.clone(), surface };
     } else {
-      end = _v1.copy(this._muzzle).addScaledVector(this._dir, WEAPON.range * 0.6);
+      end = _v1.copy(this._muzzle).addScaledVector(this._dir, this.config.range * 0.6);
       this.lastHit = null;
     }
 
@@ -253,7 +299,7 @@ export class Weapon {
     if (this.reloadTimer > 0) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
-        const need = WEAPON.magSize - this.ammo;
+        const need = this.config.magSize - this.ammo;
         const give = Math.min(need, this.reserve);
         this.ammo += give;
         this.reserve -= give;
@@ -278,25 +324,26 @@ export class Weapon {
     // ---- empunhadura: a mão direita segura o punho ----
     const character = ctx.character;
     const hand = character.handWorld('RightHand', _v1);
-    // Posiciona a arma exatamente no punho (sem deslocamentos que quebram a mão)
+    
+    // Posição da arma na mão (corrigido: sem deslocamentos)
+    this.pistol.group.position.copy(hand);
+    
+    // Direção da mira: aponta para o ponto de mira (corrigido: tiro não sai torto)
     const aimP = this.aimPoint(this._aimPoint);
-    // a arma aponta do punho até o ponto de mira
-    this._dir.copy(aimP).sub(hand);
-    if (this._dir.lengthSq() < 1e-6) this._dir.copy(aimP).sub(camPos);
-    this._dir.normalize();
-
-    // base ortonormal com o topo para cima (leve inclinação lateral ao mirar)
+    this._dir.copy(aimP).sub(hand).normalize();
+    
+    // Base ortonormal: garante que a arma esteja alinhada com a mira
     _v3.set(0, 1, 0);
     const right = new THREE.Vector3().crossVectors(_v3, this._dir).normalize();
     const up = new THREE.Vector3().crossVectors(this._dir, right).normalize();
     _m.makeBasis(right, up, this._dir);
     this.pistol.group.quaternion.setFromRotationMatrix(_m);
-    // recuo: a arma sobe e volta
+    
+    // Recuo e animação
     this.pistol.group.rotateX(-this.kick * 0.16 - (this.reloading ? 0.5 : 0));
-    // assenta o punho na mão, sem deslocamentos (corrigido o bug da arma fora da mão)
-    this.pistol.group.position.copy(hand);
+    
+    // Atualiza o mundo
     this.pistol.group.updateMatrixWorld(true);
-
     this.pistol.muzzle.getWorldPosition(this._muzzleWorld);
     this._muzzleValid = true;
 
