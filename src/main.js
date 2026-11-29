@@ -248,6 +248,13 @@ async function boot() {
         styleMenu.apply();
       }
       if (code === 'KeyF') {
+        if (vehicle.mode === 'foot') {
+          beginManeuver('enter', nearestCar());
+        } else if (vehicle.mode === 'entering' || vehicle.mode === 'driving' || vehicle.mode === 'exiting') {
+          exitVehicle();
+        }
+      }
+    },
   });
   input.dragLook = isTouch;
   if (isTouch) {
@@ -441,7 +448,6 @@ async function boot() {
     }
   }
 
-
   function nearestCar() {
     let best = null;
     let bestD = 3.4;
@@ -518,9 +524,6 @@ async function boot() {
       controller.position.z
     );
   }
-
-  currentFeet(prevFeet);
-  currentFeet(curFeet);
 
   function frame(now) {
     requestAnimationFrame(frame);
@@ -612,19 +615,19 @@ async function boot() {
             hud.toast(weapon.reserve > 0 ? 'carregador vazio — recarregando' : 'sem munição — ache outra pistola', 1600);
           }
         }
-        if (weapon.ammo > 0) weaponState.emptyNotified = false;
-        if (weapon.ammo === 0 && !weapon.reloading && weapon.reserve > 0) weapon.startReload();
       }
+      if (weapon.ammo > 0) weaponState.emptyNotified = false;
+      if (weapon.ammo === 0 && !weapon.reloading && weapon.reserve > 0) weapon.startReload();
+    }
 
-      if (controller.justLanded) {
-        audio.land(controller.justLanded.impact);
-        cam.addShake(controller.justLanded.impact * 0.7);
-        controller.justLanded = null;
-      }
-      if (controller.justJumped) {
-        audio.jump();
-        controller.justJumped = false;
-      }
+    if (controller.justLanded) {
+      audio.land(controller.justLanded.impact);
+      cam.addShake(controller.justLanded.impact * 0.7);
+      controller.justLanded = null;
+    }
+    if (controller.justJumped) {
+      audio.jump();
+      controller.justJumped = false;
     } else {
       accumulator = 0;
       if (!state.everStarted) {
@@ -728,9 +731,8 @@ async function boot() {
       } else {
         audio.setEngine(rpm, Math.abs(inp.moveZ));
       }
-      audio.update(0);
     } else {
-      audio.update(camSpeed);
+      audio.update(0);
     }
 
     // ---- HUD --------------------------------------------------------------
@@ -759,7 +761,6 @@ async function boot() {
           hud.setCarPrompt(vehicle.near ? 'entrar no carro' : null);
         }
       }
-      if (input.touch.active) updateKnob(input);
     }
 
     // ---- qualidade adaptativa --------------------------------------------
@@ -854,53 +855,9 @@ function bindTouchControls(input) {
     btnAim.style.background = input.touchAim ? 'rgba(200,224,138,0.35)' : 'rgba(10,14,16,0.55)';
   });
   btnPick?.addEventListener('click', () => { input.pickPressed = true; });
-  // ---- pistolas espalhadas pelo vale e sistema de tiro ---------------------
-  hud.setProgress(0.95, 'espalhando as pistolas pelo campo…');
-  await nextFrame();
-  const pickups = new PistolPickups({
-    scene,
-    terrain,
-    count: 48,
-    radius: 96,
-    center: { x: 0, z: 0 },
-    houses: village.houses,
-    firstAt: { x: 0.6, z: 2.6 }, // à vista quando o jogo começa
-  });
-  const weapon = new Weapon({
-    scene, camera, RAPIER, world, terrain, audio, cars,
-    houses: village.houses,
-    playerCollider: controller.collider,
-  });
-  const weaponState = { aiming: false, nearPickup: null, shots: 0 };
+}
 
-  // ---- BOTS (NOVO) ---------------------------------------------------------
-  // Nota: o botManager é instanciado após os carros e o personagem
-  const botManager = new BotManager({
-    scene, world, RAPIER, terrain, textures,
-    characterModel: MODELS.avatar,
-    motionModel: MODELS.motion,
-    count: 12, // 12 bots
-    occupied,
-    cars,
-  });
-
-  // ---- entrada ------------------------------------------------------------
-  const input = new Input({
-    domElement: canvas,
-    onPointerLockChange: (locked) => {
-      if (!locked && state.everStarted && !state.paused && !input.dragLook && !isTouch) {
-        pauseGame();
-      }
-    },
-    onAction: (code) => {
-      if (code === 'KeyH') hud.toggleHelp();
-      if (code === 'KeyM') {
-        audio.setEnabled(!audio.enabled);
-        hud.toast(audio.enabled ? 'som ligado' : 'som desligado', 1400);
-      }
-      if (code === 'KeyK') {
-        styleMenu.toggle();
-      }
-      if (code === 'KeyL') {
-        styleMenu.apply();
-      }
+boot().catch((e) => {
+  showError(e);
+  hud.showError(e.message || 'Erro ao inicializar o jogo');
+});
