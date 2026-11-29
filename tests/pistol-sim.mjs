@@ -12,7 +12,7 @@ import { Character } from '../src/character/character.js';
 import { PlayerController, PHYS_DT, TUNING } from '../src/character/controller.js';
 import { ThirdPersonCamera } from '../src/camera/thirdPerson.js';
 import { Car } from '../src/vehicle/car.js';
-import { Weapon, WEAPON } from '../src/weapon/weapon.js';
+import { Weapon, WEAPONS } from '../src/weapon/weapon.js';
 import { PistolPickups } from '../src/weapon/pickups.js';
 
 await RAPIER.init();
@@ -168,7 +168,7 @@ let guard = 0;
 while (weapon.ammo > 0 && guard++ < 40) { weapon.cooldown = 0; weapon.fire(); step(2, { aim: 1 }); }
 console.log('carregador vazio:', weapon.ammo, '| furos totais', weapon.fx.decalCount);
 console.log('recarregando automaticamente?', weapon.startReload(), '->', weapon.reloading);
-step(Math.round(WEAPON.reloadTime / dt) + 6, { aim: 0.6 });
+step(Math.round(WEAPONS.pistol.reloadTime / dt) + 6, { aim: 0.6 });
 console.log('depois da recarga: munição', weapon.ammo, '+', weapon.reserve, '| recarregando', weapon.reloading);
 console.log('recarga sem reserva bloqueada:', (() => { weapon.reserve = 0; weapon.ammo = 3; return weapon.startReload(); })());
 
